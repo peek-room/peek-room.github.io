@@ -10,6 +10,7 @@
   ];
 
   const QUALITY_PRESETS = {
+    '480p30': { width: 854, height: 480, frameRate: 30, label: '480p 30FPS' },
     '720p30': { width: 1280, height: 720, frameRate: 30, label: '720p 30FPS' },
     '720p60': { width: 1280, height: 720, frameRate: 60, label: '720p 60FPS' },
     '1080p30': { width: 1920, height: 1080, frameRate: 30, label: '1080p 30FPS' },
@@ -362,6 +363,8 @@
     }
 
     // Tier 1: Standard / prefixed Fullscreen API on wrapper (Desktop + Android Chrome/Firefox)
+    // Note: We intentionally skip iOS native video.webkitEnterFullscreen() so HTML overlays
+    // (fullscreen chat input, floating emoji reactions, cinema popups, drawing) stay visible!
     const wrapper = el.stageVideoWrapper;
     const reqFs = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.mozRequestFullScreen || wrapper.msRequestFullscreen;
     if (reqFs) {
@@ -372,21 +375,11 @@
         updateFullscreenIcon();
         return;
       } catch {
-        // Fall through to mobile fallbacks
+        // Fall through to CSS pseudo-fullscreen (iOS Safari & restricted mobile browsers)
       }
     }
 
-    // Tier 2: iOS Safari native video fullscreen if supported
-    if (typeof el.screenVideo.webkitEnterFullscreen === 'function') {
-      try {
-        el.screenVideo.webkitEnterFullscreen();
-        return;
-      } catch {
-        // Fall through to CSS pseudo-fullscreen
-      }
-    }
-
-    // Tier 3: CSS 100dvh Pseudo-Fullscreen (guaranteed to work on all mobile browsers & keeps popups/reactions)
+    // Tier 2: CSS 100dvh Pseudo-Fullscreen (works on iPhone/iOS & all mobile browsers, keeps chat + reactions!)
     state.pseudoFullscreen = true;
     wrapper.classList.add('pseudo-fullscreen');
     state.canvasDirty = true;
@@ -1404,7 +1397,10 @@
       if (me) me.isSharing = true;
 
       const videoTrack = stream.getVideoTracks()[0];
-      if (videoTrack) videoTrack.onended = () => stopScreenShare(true);
+      if (videoTrack) {
+        if ('contentHint' in videoTrack) videoTrack.contentHint = 'motion';
+        videoTrack.onended = () => stopScreenShare(true);
+      }
 
       showStageVideo(stream, `${state.myName} (Sen)`, preset.label, true);
       updateControlButtons();
@@ -1446,7 +1442,24 @@
     const call = state.peer.call(targetPeerId, state.localScreenStream, {
       metadata: { kind: 'screen', name: state.myName, quality: state.activeShareMeta }
     });
-    if (call) state.outgoingScreenCalls.set(targetPeerId, call);
+    if (call) {
+      state.outgoingScreenCalls.set(targetPeerId, call);
+      // Prioritize smooth frame rate over resolution under CPU/network load
+      const pc = call.peerConnection;
+      if (pc) {
+        setTimeout(() => {
+          pc.getSenders().forEach((sender) => {
+            if (sender.track && sender.track.kind === 'video') {
+              try {
+                const params = sender.getParameters();
+                params.degradationPreference = 'maintain-framerate';
+                sender.setParameters(params).catch(() => {});
+              } catch {}
+            }
+          });
+        }, 600);
+      }
+    }
   }
 
   function stopScreenShare(notify = true) {
