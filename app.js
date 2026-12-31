@@ -1116,6 +1116,18 @@
 
       await room.connect(tokenData.url, tokenData.token);
 
+      // Block joining nonexistent / empty rooms and clear stale invite link
+      if (!isHost && room.remoteParticipants.size === 0) {
+        state.manualLeave = true;
+        state.lkRoom = null;
+        try { await room.disconnect(); } catch {}
+        sessionStorage.removeItem('peekroom_active_session');
+        clearRoomUrlParam(true);
+        showLobbyError('Bu oda bulunamadı veya odada aktif kimse yok.');
+        setLobbyLoading(false);
+        return;
+      }
+
       sessionStorage.setItem('peekroom_active_session', JSON.stringify({
         name, roomCode, password
       }));
@@ -1143,6 +1155,18 @@
   }
 
   // ==================== ENTER / LEAVE ROOM ====================
+  function clearRoomUrlParam(clearJoinInput = false) {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('room')) {
+        url.searchParams.delete('room');
+        window.history.replaceState({}, '', url.toString());
+      }
+    } catch {}
+    el.inviteBanner.classList.add('hidden');
+    if (clearJoinInput) el.joinRoomCode.value = '';
+  }
+
   function enterRoomUI() {
     el.lobbyView.classList.add('hidden');
     el.roomView.classList.remove('hidden');
@@ -1243,6 +1267,7 @@
 
     el.roomView.classList.add('hidden');
     el.lobbyView.classList.remove('hidden');
+    clearRoomUrlParam(true);
     setLobbyLoading(false);
 
     if (reasonMsg) showToast(reasonMsg, 'info');
@@ -2625,6 +2650,10 @@
       }
       localStorage.setItem('peekroom_name', name);
       joinGuestRoom(name, code, pass);
+    });
+
+    el.joinRoomCode.addEventListener('input', () => {
+      el.inviteBanner.classList.add('hidden');
     });
 
     el.btnCopyLink.addEventListener('click', copyInviteLink);
