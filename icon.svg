@@ -1,12 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#131b31"/>
+      <stop offset="100%" stop-color="#090d16"/>
+    </linearGradient>
     <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#6366f1"/>
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="50%" stop-color="#6366f1"/>
       <stop offset="100%" stop-color="#10b981"/>
     </linearGradient>
   </defs>
-  <rect width="512" height="512" rx="112" fill="#0b0f19"/>
-  <rect x="64" y="104" width="384" height="256" rx="34" fill="url(#g)" opacity="0.18" stroke="url(#g)" stroke-width="22"/>
-  <polygon points="222,182 222,282 312,232" fill="url(#g)"/>
-  <rect x="176" y="396" width="160" height="22" rx="11" fill="#94a3b8"/>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="102" fill="none" stroke="url(#g)" stroke-opacity="0.22" stroke-width="4"/>
+  <path d="M68 256 C120 158, 200 124, 256 124 C312 124, 392 158, 444 256 C392 354, 312 388, 256 388 C200 388, 120 354, 68 256 Z" fill="url(#g)" fill-opacity="0.14" stroke="url(#g)" stroke-width="26" stroke-linejoin="round"/>
+  <circle cx="256" cy="256" r="78" fill="#0b0f19" stroke="url(#g)" stroke-width="18"/>
+  <polygon points="236,216 236,296 302,256" fill="url(#g)"/>
 </svg>
