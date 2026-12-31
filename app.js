@@ -4,7 +4,7 @@
   // ==================== SFU (LIVEKIT) CONFIGURATION ====================
   // Cloudflare Worker'ı yayınladıktan sonra linkini buraya yaz (örn: 'https://peekroom-token.kullanici.workers.dev')
   // Boş bırakılırsa otomatik olarak P2P (PeerJS) yedek modunda çalışır.
-  const LIVEKIT_TOKEN_ENDPOINT = '';
+  const LIVEKIT_TOKEN_ENDPOINT = 'https://peek-room.ahmetemin-codes.workers.dev';
 
   const PEER_PREFIX = 'peekroom-v1-';
   const ICE_SERVERS = [
