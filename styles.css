@@ -901,7 +901,9 @@ kbd {
 .stage-video-wrapper:fullscreen .fs-chat-form,
 .stage-video-wrapper:-webkit-full-screen .fs-chat-form,
 .stage-video-wrapper.pseudo-fullscreen .fs-chat-form {
-  display: flex;
+  display: flex !important;
+  visibility: visible !important;
+  opacity: 1 !important;
 }
 
 .stage-video-wrapper:fullscreen .cinema-chat-popups,
@@ -911,6 +913,7 @@ kbd {
 }
 
 .stage-video-wrapper.pseudo-fullscreen .reaction-bar {
+  display: flex !important;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
   right: 10px;
 }
