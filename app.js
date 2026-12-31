@@ -919,10 +919,22 @@
         throw new Error(tokenData.error || 'SFU bağlantı bileti alınamadı.');
       }
 
-      const { Room, RoomEvent, Track } = window.LivekitClient;
+      const { Room, RoomEvent, Track, AudioPresets } = window.LivekitClient;
+      const micAudioPreset = (AudioPresets && AudioPresets.musicHighQuality) || { maxBitrate: 64_000 };
       const room = new Room({
         adaptiveStream: true,
-        dynacast: true
+        dynacast: true,
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 48000
+        },
+        publishDefaults: {
+          audioPreset: micAudioPreset,
+          dtx: false,
+          red: true
+        }
       });
 
       state.lkRoom = room;
@@ -965,9 +977,12 @@
             state.lkScreenAudioEl = null;
           }
           const audioEl = track.attach();
+          audioEl.playsInline = true;
           audioEl.volume = parseFloat(el.streamVolume.value);
+          audioEl.muted = el.screenVideo.muted;
           el.remoteAudios.appendChild(audioEl);
           state.lkScreenAudioEl = audioEl;
+          audioEl.play().catch(() => {});
         } else if (publication.source === Track.Source.Microphone && track.kind === Track.Kind.Audio) {
           attachRemoteMicAudio(participant.identity, new MediaStream([track.mediaStreamTrack]));
           syncLiveKitParticipants();
@@ -1896,20 +1911,36 @@
     const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p30'];
     const includeAudio = el.systemAudioToggle.checked;
 
-    // LiveKit SFU single-encode H.264 high-FPS screen share
+    // LiveKit SFU single-encode H.264 high-FPS screen share + 128kbps Stereo Opus audio
     if (state.lkRoom) {
       try {
-        const { Track } = window.LivekitClient;
+        const { Track, AudioPresets } = window.LivekitClient;
+        const screenAudioPreset =
+          (AudioPresets && AudioPresets.musicHighQualityStereo) || { maxBitrate: 128_000 };
         await state.lkRoom.localParticipant.setScreenShareEnabled(
           true,
           {
-            audio: includeAudio,
+            audio: includeAudio
+              ? {
+                  autoGainControl: false,
+                  echoCancellation: false,
+                  noiseSuppression: false,
+                  channelCount: 2,
+                  sampleRate: 48000,
+                  sampleSize: 16
+                }
+              : false,
+            systemAudio: includeAudio ? 'include' : 'exclude',
             resolution: { width: preset.width, height: preset.height, frameRate: preset.frameRate },
             contentHint: 'motion'
           },
           {
             videoCodec: 'h264',
             simulcast: false,
+            audioPreset: screenAudioPreset,
+            dtx: false,
+            red: false,
+            forceStereo: true,
             screenShareEncoding: {
               maxBitrate: preset.bitrate,
               maxFramerate: preset.frameRate
@@ -1946,7 +1977,14 @@
           frameRate: { ideal: preset.frameRate }
         },
         audio: includeAudio
-          ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+          ? {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+              channelCount: 2,
+              sampleRate: 48000,
+              sampleSize: 16
+            }
           : false
       });
 
@@ -2018,6 +2056,14 @@
                 params.degradationPreference = 'maintain-framerate';
                 sender.setParameters(params).catch(() => {});
               } catch {}
+            } else if (sender.track && sender.track.kind === 'audio') {
+              try {
+                const params = sender.getParameters();
+                if (params.encodings && params.encodings[0]) {
+                  params.encodings[0].maxBitrate = 128000;
+                  sender.setParameters(params).catch(() => {});
+                }
+              } catch {}
             }
           });
         }, 600);
@@ -2078,7 +2124,13 @@
     if (state.localMicStream) return true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 48000,
+          channelCount: 1
+        },
         video: false
       });
       state.localMicStream = stream;
@@ -2095,7 +2147,26 @@
   async function setMicrophoneEnabled(enabled, announce = true) {
     if (state.lkRoom) {
       try {
-        await state.lkRoom.localParticipant.setMicrophoneEnabled(enabled);
+        const { AudioPresets } = window.LivekitClient;
+        const micAudioPreset = (AudioPresets && AudioPresets.musicHighQuality) || { maxBitrate: 64_000 };
+        await state.lkRoom.localParticipant.setMicrophoneEnabled(
+          enabled,
+          enabled
+            ? {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+                sampleRate: 48000
+              }
+            : undefined,
+          enabled
+            ? {
+                audioPreset: micAudioPreset,
+                dtx: false,
+                red: true
+              }
+            : undefined
+        );
         state.micEnabled = enabled;
         updateControlButtons();
         syncLiveKitParticipants();
