@@ -2012,7 +2012,7 @@
           {
             videoCodec: 'h264',
             simulcast: false,
-            degradationPreference: 'maintain-framerate',
+            degradationPreference: 'maintain-resolution',
             audioPreset: screenAudioPreset,
             dtx: false,
             red: true,
@@ -2121,7 +2121,7 @@
     });
     if (call) {
       state.outgoingScreenCalls.set(targetPeerId, call);
-      // Prioritize smooth frame rate over resolution under CPU/network load
+      // Match the resolution preference used by the LiveKit sender.
       const pc = call.peerConnection;
       if (pc) {
         setTimeout(() => {
@@ -2129,7 +2129,7 @@
             if (sender.track && sender.track.kind === 'video') {
               try {
                 const params = sender.getParameters();
-                params.degradationPreference = 'maintain-framerate';
+                params.degradationPreference = 'maintain-resolution';
                 sender.setParameters(params).catch(() => {});
               } catch {}
             } else if (sender.track && sender.track.kind === 'audio') {

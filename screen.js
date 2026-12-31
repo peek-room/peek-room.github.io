@@ -11,13 +11,27 @@
 
   async function tune(track, preset) {
     if ('contentHint' in track) track.contentHint = 'motion';
+    const { width, height, frameRate } = preset;
+    const rate = { ideal: frameRate, max: frameRate };
+    // Apply exact constraints only after the user selects a capture surface.
+    // Keep non-widescreen windows uncropped and allow smaller sources.
+    const source = track.getSettings?.() || {};
+    if (!source.width || !source.height ||
+        Math.abs(source.width / source.height - width / height) < 0.01) {
+      try {
+        await track.applyConstraints({
+          width: { exact: width }, height: { exact: height }, frameRate: rate
+        });
+        return;
+      } catch { /* Retry with flexible dimensions below. */ }
+    }
     try {
       await track.applyConstraints({
-        width: { ideal: preset.width, max: preset.width },
-        height: { ideal: preset.height, max: preset.height },
-        frameRate: { ideal: preset.frameRate, max: preset.frameRate }
+        width: { ideal: width, max: width },
+        height: { ideal: height, max: height },
+        frameRate: rate
       });
-    } catch { /* Some mobile browsers only support initial capture constraints. */ }
+    } catch { /* Retain the browser's initial capture if constraints are unsupported. */ }
   }
 
   // Use presented frames on receivers, including browsers without RTP framesPerSecond.
