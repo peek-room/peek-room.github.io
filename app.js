@@ -982,8 +982,10 @@
           audioEl.muted = vol === 0;
           el.remoteAudios.appendChild(audioEl);
           state.lkScreenAudioEl = audioEl;
-          audioEl.play().catch(() => {});
           if (state.lkRoom) state.lkRoom.startAudio().catch(() => {});
+          audioEl.play().catch(() => {
+            armMobileAudioUnlock();
+          });
         } else if (publication.source === Track.Source.Microphone && track.kind === Track.Kind.Audio) {
           attachRemoteMicAudio(participant.identity, new MediaStream([track.mediaStreamTrack]));
           syncLiveKitParticipants();
@@ -1120,12 +1122,7 @@
 
       room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
         if (!room.canPlaybackAudio) {
-          showToast('Sesi açmak için ekrana bir kez dokun', 'info');
-          const unlock = () => {
-            room.startAudio().catch(() => {});
-            document.removeEventListener('pointerdown', unlock);
-          };
-          document.addEventListener('pointerdown', unlock, { once: true });
+          armMobileAudioUnlock();
         }
       });
 
@@ -1168,6 +1165,36 @@
   }
 
   // ==================== ENTER / LEAVE ROOM ====================
+  let audioUnlockArmed = false;
+  function unlockAllRemoteAudio() {
+    audioUnlockArmed = false;
+    if (state.lkRoom) state.lkRoom.startAudio().catch(() => {});
+    if (state.lkScreenAudioEl) {
+      const vol = parseFloat(el.streamVolume.value);
+      state.lkScreenAudioEl.volume = Number.isFinite(vol) ? vol : 1;
+      state.lkScreenAudioEl.muted = vol === 0;
+      state.lkScreenAudioEl.play().catch(() => {});
+    }
+    for (const audio of state.incomingMicAudios.values()) {
+      audio.play().catch(() => {});
+    }
+  }
+
+  function armMobileAudioUnlock() {
+    if (audioUnlockArmed) return;
+    audioUnlockArmed = true;
+    showToast('Sesi açmak için ekrana bir kez dokun', 'info');
+    const onGesture = () => {
+      document.removeEventListener('touchstart', onGesture, true);
+      document.removeEventListener('pointerdown', onGesture, true);
+      document.removeEventListener('click', onGesture, true);
+      unlockAllRemoteAudio();
+    };
+    document.addEventListener('touchstart', onGesture, { capture: true, passive: true });
+    document.addEventListener('pointerdown', onGesture, { capture: true, passive: true });
+    document.addEventListener('click', onGesture, { capture: true });
+  }
+
   function clearRoomUrlParam(clearJoinInput = false) {
     try {
       const url = new URL(window.location.href);
@@ -2794,7 +2821,13 @@
 
     el.btnMuteStream.addEventListener('click', () => {
       el.screenVideo.muted = !el.screenVideo.muted;
-      if (state.lkScreenAudioEl) state.lkScreenAudioEl.muted = el.screenVideo.muted;
+      if (state.lkScreenAudioEl) {
+        state.lkScreenAudioEl.muted = el.screenVideo.muted;
+        if (!el.screenVideo.muted) {
+          state.lkScreenAudioEl.play().catch(() => {});
+          if (state.lkRoom) state.lkRoom.startAudio().catch(() => {});
+        }
+      }
       el.btnMuteStream.innerHTML = el.screenVideo.muted
         ? '<i data-lucide="volume-x"></i>'
         : '<i data-lucide="volume-2"></i>';

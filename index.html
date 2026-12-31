@@ -15,11 +15,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=13" />
+  <link rel="stylesheet" href="styles.css?v=14" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" defer></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
-  <script src="app.js?v=15" defer></script>
+  <script src="app.js?v=16" defer></script>
 </head>
 <body>
   <!-- Toast Container -->
@@ -402,7 +402,7 @@
     </div>
   </div>
 
-  <!-- Hidden Audio Container for Remote Microphones -->
-  <div id="remote-audios" class="hidden" aria-hidden="true"></div>
+  <!-- Hidden Audio Container for Remote Microphones & Screen Audio -->
+  <div id="remote-audios" class="sr-audio-bin" aria-hidden="true"></div>
 </body>
 </html>
