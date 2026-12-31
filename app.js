@@ -468,103 +468,42 @@
   }
 
   // ==================== LIVE CONNECTION STATS (PING / FPS) ====================
-  function startStatsMonitor() {
+  let statsMeter;
+  function startStatsMonitor(isLocalPreview) {
     stopStatsMonitor();
     el.netStatsPill.classList.remove('hidden');
-
-    const playbackFps = PeekScreen.playbackMeter(el.screenVideo);
+    const meter = statsMeter = PeekScreen.createMeter(el.screenVideo, !isLocalPreview);
+    let busy = false;
     const poll = async () => {
-      // LiveKit SFU Stats Mode
-      if (state.lkRoom && state.lkScreenTrack) {
-        try {
-          const stats = await state.lkScreenTrack.getRTCStatsReport();
-          let fps = null;
-          let rttMs = null;
-          if (stats) {
-            stats.forEach((r) => {
-              if ((r.type === 'inbound-rtp' || r.type === 'outbound-rtp') && r.kind === 'video') {
-                if (r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
-              }
-              if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) {
-                if (r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
-              }
-            });
-          }
-          if (!state.localScreenStream) fps = playbackFps() ?? fps;
-          const fpsText = fps != null ? `${fps} FPS` : '-- FPS';
-          const rttText = rttMs != null ? `${rttMs} ms` : 'SFU';
-          el.netStatsText.textContent = `${fpsText} • ${rttText}`;
-
-          let quality = 'good';
-          if ((rttMs != null && rttMs >= 180) || (fps != null && fps < 12)) quality = 'bad';
-          else if ((rttMs != null && rttMs >= 80) || (fps != null && fps < 22)) quality = 'warn';
-          el.netStatsDot.className = `net-dot ${quality}`;
-        } catch {}
-        return;
-      }
-
-      let pc = null;
-      let isReceiver = false;
-
-      if (state.activeScreenCall && state.activeScreenCall.peerConnection) {
-        pc = state.activeScreenCall.peerConnection;
-        isReceiver = true;
-      } else if (state.outgoingScreenCalls.size > 0) {
-        const firstCall = state.outgoingScreenCalls.values().next().value;
-        if (firstCall && firstCall.peerConnection) {
-          pc = firstCall.peerConnection;
-          isReceiver = false;
-        }
-      }
-
-      if (!pc) {
-        el.netStatsText.textContent = 'Yerel Önizleme';
-        el.netStatsDot.className = 'net-dot good';
-        return;
-      }
-
+      if (busy) return;
+      busy = true;
+      let report;
       try {
-        const stats = await pc.getStats();
-        let fps = null;
-        let rttMs = null;
-
-        stats.forEach((r) => {
-          if (isReceiver && r.type === 'inbound-rtp' && r.kind === 'video') {
-            if (r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
-          } else if (!isReceiver && r.type === 'outbound-rtp' && r.kind === 'video') {
-            if (r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
-          }
-          if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) {
-            if (r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
-          }
-        });
-
-        if (isReceiver) fps = playbackFps() ?? fps;
-        const fpsText = fps != null ? `${fps} FPS` : '-- FPS';
-        const rttText = rttMs != null ? `${rttMs} ms` : '-- ms';
-        el.netStatsText.textContent = `${fpsText} • ${rttText}`;
-
-        let quality = 'good';
-        if ((rttMs != null && rttMs >= 180) || (fps != null && fps < 12)) {
-          quality = 'bad';
-        } else if ((rttMs != null && rttMs >= 80) || (fps != null && fps < 22)) {
-          quality = 'warn';
-        }
-        el.netStatsDot.className = `net-dot ${quality}`;
-      } catch {
-        // Ignore transient stats errors
-      }
+        const track = state.lkScreenTrack;
+        const call = isLocalPreview ? state.outgoingScreenCalls.values().next().value : state.activeScreenCall;
+        if (track) report = await track.getRTCStatsReport();
+        else if (call?.peerConnection) report = await call.peerConnection.getStats();
+      } catch { /* Playback counters are independent of WebRTC availability. */ }
+      finally { busy = false; }
+      if (statsMeter !== meter) return;
+      const { fps, ping, detail, fallback } = meter.sample(report);
+      const rate = fps == null ? '-- FPS' : fps + ' FPS' + (fallback ? ' (alım)' : '');
+      const delay = ping != null ? ping + ' ms' : (state.lkRoom ? 'SFU' : '-- ms');
+      el.netStatsText.textContent = !report && isLocalPreview ? 'Yerel Önizleme' : rate + ' • ' + delay;
+      el.netStatsPill.title = detail;
+      const bad = ping >= 180 || (fps != null && fps < 12);
+      const warn = ping >= 80 || (fps != null && fps < 22);
+      el.netStatsDot.className = 'net-dot ' + (bad ? 'bad' : warn ? 'warn' : 'good');
     };
-
     poll();
     state.statsTimer = setInterval(poll, 2000);
   }
 
   function stopStatsMonitor() {
-    if (state.statsTimer) {
-      clearInterval(state.statsTimer);
-      state.statsTimer = null;
-    }
+    statsMeter?.stop();
+    statsMeter = null;
+    clearInterval(state.statsTimer);
+    state.statsTimer = null;
     el.netStatsPill.classList.add('hidden');
   }
 
@@ -2026,7 +1965,10 @@
         const pub = state.lkRoom.localParticipant.getTrackPublication(Track.Source.ScreenShare);
         if (pub && pub.videoTrack) {
           state.lkScreenTrack = pub.videoTrack;
-          void PeekScreen.tune(pub.videoTrack.mediaStreamTrack, preset);
+          const screenTrack = pub.videoTrack;
+          void PeekScreen.tune(screenTrack.mediaStreamTrack, preset).then(() => {
+            if (state.lkScreenTrack === screenTrack) return PeekScreen.tuneSender(screenTrack.sender, preset);
+          });
           state.localScreenStream = new MediaStream([pub.videoTrack.mediaStreamTrack]);
           state.activeSharerId = state.myPeerId;
           state.activeShareMeta = `${preset.label} • SFU`;
@@ -2354,7 +2296,7 @@
 
     state.canvasDirty = true;
     startAnnotationRenderLoop();
-    startStatsMonitor();
+    startStatsMonitor(isLocalPreview);
     updateFullscreenIcon();
     showStageControls(true);
   }
@@ -2677,6 +2619,7 @@
 
   // ==================== EVENT LISTENERS ====================
   function bindEvents() {
+    el.netStatsPill.addEventListener('click', () => showToast(el.netStatsPill.title, 'info'));
     el.tabCreate.addEventListener('click', () => switchLobbyTab('create'));
     el.tabJoin.addEventListener('click', () => switchLobbyTab('join'));
 

@@ -19,9 +19,9 @@
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.js" defer></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
-  <script src="screen.js?v=3" defer></script>
+  <script src="screen.js?v=4" defer></script>
   <script src="room-gate.js?v=1" defer></script>
-  <script src="app.js?v=19" defer></script>
+  <script src="app.js?v=20" defer></script>
 </head>
 <body>
   <!-- Toast Container -->
@@ -210,10 +210,10 @@
                   <span id="stream-meta" class="stream-meta"></span>
                 </div>
                 <!-- Live Ping / FPS Connection Indicator -->
-                <div id="net-stats-pill" class="net-stats-pill hidden" title="Canlı Bağlantı Kalitesi (FPS / Ping)">
+                <button type="button" id="net-stats-pill" style="cursor:pointer" class="net-stats-pill hidden" title="Canlı Bağlantı Kalitesi (FPS / Ping)">
                   <span id="net-stats-dot" class="net-dot good"></span>
                   <span id="net-stats-text">-- FPS • -- ms</span>
-                </div>
+                </button>
               </div>
 
               <div class="video-actions">

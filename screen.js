@@ -34,20 +34,80 @@
     } catch { /* Retain the browser's initial capture if constraints are unsupported. */ }
   }
 
-  // Use presented frames on receivers, including browsers without RTP framesPerSecond.
-  function playbackMeter(video) {
-    let previous;
-    return () => {
-      const quality = video.getVideoPlaybackQuality?.();
-      if (!quality) return null;
-      const frames = quality.totalVideoFrames - quality.droppedVideoFrames;
-      const time = performance.now();
-      const last = previous;
-      previous = { frames, time };
-      if (!last || frames < last.frames || time - last.time < 500) return null;
-      return Math.round(1000 * (frames - last.frames) / (time - last.time));
-    };
+  // Some senders retain an earlier frame-rate ceiling after capture starts.
+  // Only adjust an explicit lower ceiling on a single screen encoding.
+  async function tuneSender(sender, preset) {
+    if (!sender?.getParameters) return;
+    try {
+      const params = sender.getParameters();
+      if (params.encodings?.length !== 1) return;
+      const encoding = params.encodings[0];
+      if (encoding.maxFramerate > 0 && encoding.maxFramerate < preset.frameRate) {
+        encoding.maxFramerate = preset.frameRate;
+        await sender.setParameters(params);
+      }
+    } catch { /* Keep the negotiated settings when the browser rejects changes. */ }
   }
 
-  window.PeekScreen = { presets: QUALITY_PRESETS, tune, playbackMeter };
+  // Keep the playback and RTP counters independent. Some mobile browsers
+  // expose a permanent zero for MediaStream video playback quality.
+  function createMeter(video, receiver) {
+    let last, callback, presented, stopped = false;
+    function observe(_, meta) {
+      if (stopped) return;
+      presented = meta.presentedFrames;
+      callback = video.requestVideoFrameCallback(observe);
+    }
+    if (receiver && video.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(observe);
+
+    function sample(report, now = performance.now()) {
+      let rtp, source, ping;
+      report?.forEach(r => {
+        if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' &&
+            Number.isFinite(r.currentRoundTripTime)) ping = Math.round(r.currentRoundTripTime * 1000);
+        if ((r.kind || r.mediaType) !== 'video') return;
+        if (r.type === 'media-source') source = r;
+        if (r.type === (receiver ? 'inbound-rtp' : 'outbound-rtp') && !r.isRemote &&
+            (!rtp || (r.framesPerSecond || 0) > (rtp.framesPerSecond || 0))) rtp = r;
+      });
+      source = report?.get?.(rtp?.mediaSourceId) || source;
+      let quality;
+      try { if (receiver) quality = video.getVideoPlaybackQuality?.(); } catch {}
+      const current = {
+        now, id: rtp?.id, presented,
+        played: quality?.totalVideoFrames - quality?.droppedVideoFrames,
+        decoded: rtp?.framesDecoded, sent: rtp?.framesSent,
+        encoded: rtp?.framesEncoded, captured: source?.frames
+      };
+      function rate(key) {
+        if (!last || last.id !== current.id || now - last.now < 500) return null;
+        const diff = current[key] - last[key];
+        return Number.isFinite(diff) && diff >= 0 ? Math.round(diff * 1000 / (now - last.now)) : null;
+      }
+      const live = Number.isFinite(rtp?.framesPerSecond) ? Math.round(rtp.framesPerSecond) : null;
+      const output = receiver ? rate('decoded') : rate('sent');
+      const transport = output > 0 ? output : (live ?? output);
+      const played = rate('presented') || rate('played');
+      const fps = receiver ? (video.paused ? 0 : played || transport) : transport;
+      const size = rtp?.frameWidth ? rtp.frameWidth + '×' + rtp.frameHeight :
+        (video.videoWidth ? video.videoWidth + '×' + video.videoHeight : '');
+      const reason = { cpu: 'İşlemci sınırı', bandwidth: 'Ağ sınırı', other: 'Diğer sınır' }[rtp?.qualityLimitationReason];
+      const capture = rate('captured') ?? source?.framesPerSecond;
+      const encoded = rate('encoded');
+      const format = n => Number.isFinite(n) ? Math.round(n) + ' FPS' : '—';
+      const detail = [size, ...(receiver ?
+        ['Oynatma ' + format(played || null), 'Alım ' + format(transport)] :
+        ['Yakalama ' + format(capture), 'Kodlama ' + format(encoded), 'Gönderim ' + format(transport), reason]
+      )].filter(Boolean).join(' • ');
+      last = current;
+      return { fps, ping, detail, fallback: receiver && !played && fps > 0 };
+    }
+
+    return { sample, stop() {
+      stopped = true;
+      if (callback != null) video.cancelVideoFrameCallback?.(callback);
+    }};
+  }
+
+  window.PeekScreen = { presets: QUALITY_PRESETS, tune, tuneSender, createMeter };
 })();
