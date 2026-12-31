@@ -7,10 +7,10 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=6" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
-  <script src="app.js" defer></script>
+  <script src="app.js?v=6" defer></script>
 </head>
 <body>
   <!-- Toast Container -->
@@ -184,7 +184,7 @@
 
           <!-- Active Video Stage -->
           <div id="stage-video-wrapper" class="stage-video-wrapper hidden">
-            <video id="screen-video" autoplay playsinline></video>
+            <video id="screen-video" autoplay playsinline webkit-playsinline="true"></video>
             <canvas id="annotation-canvas" class="annotation-canvas"></canvas>
 
             <!-- Floating Emoji Reactions Layer (visible in Fullscreen too!) -->
