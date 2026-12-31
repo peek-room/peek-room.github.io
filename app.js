@@ -19,15 +19,30 @@
 
   const AVATAR_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#8b5cf6', '#f97316'];
 
+  // Persistent per-device ID so reconnecting from the same phone/PC replaces old ghost sessions
+  function getDeviceClientId() {
+    let cid = localStorage.getItem('peekroom_client_id');
+    if (!cid) {
+      cid = 'dev-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem('peekroom_client_id', cid);
+    }
+    return cid;
+  }
+
   // ==================== STATE ====================
   const state = {
     peer: null,
     myPeerId: null,
+    clientId: getDeviceClientId(),
     myName: '',
     isHost: false,
     roomCode: '',
     roomPassword: '',
     hasPassword: false,
+    manualLeave: false,
+    reconnecting: false,
+    heartbeatTimer: null,
+    lastSeenMap: new Map(), // Host: peerId -> timestamp
 
     roomSettings: {
       locked: false,
@@ -725,6 +740,19 @@
         el.inviteBanner.classList.remove('hidden');
         switchLobbyTab('join');
         el.joinName.focus();
+
+        // Auto-rejoin if iOS/mobile reloaded the tab while user was in this room
+        try {
+          const savedRaw = sessionStorage.getItem('peekroom_active_session');
+          if (savedRaw) {
+            const saved = JSON.parse(savedRaw);
+            if (saved && saved.roomCode === normalized && saved.name) {
+              el.joinName.value = saved.name;
+              el.joinPassword.value = saved.password || '';
+              setTimeout(() => joinGuestRoom(saved.name, saved.roomCode, saved.password || '', false), 200);
+            }
+          }
+        } catch {}
       }
     }
   }
@@ -816,7 +844,17 @@
     updateControlButtons();
   }
 
-  function leaveRoom(reasonMsg) {
+  function leaveRoom(reasonMsg, isManual = true) {
+    state.manualLeave = isManual;
+    state.reconnecting = false;
+    if (state.heartbeatTimer) {
+      clearInterval(state.heartbeatTimer);
+      state.heartbeatTimer = null;
+    }
+    state.lastSeenMap.clear();
+    if (isManual) {
+      sessionStorage.removeItem('peekroom_active_session');
+    }
     if (state.pseudoFullscreen) toggleFullscreen();
     setDrawMode(false);
     stopAnnotationRenderLoop();
@@ -890,6 +928,7 @@
 
       state.participants.set(id, {
         id,
+        clientId: state.clientId,
         name,
         isHost: true,
         micOn: false,
@@ -899,6 +938,7 @@
 
       setupCommonPeerHandlers(peer);
       setupHostDataHandlers(peer);
+      startHostHeartbeatMonitor();
 
       enterRoomUI();
       addSystemMessage(`"${roomCode}" odası oluşturuldu. Davet linkini paylaşarak başkalarını çağırabilirsin.`);
@@ -934,17 +974,38 @@
 
           authenticated = true;
           const guestName = (data.name || 'Misafir').trim().slice(0, 24);
+          const guestClientId = typeof data.clientId === 'string' && data.clientId.trim()
+            ? data.clientId.trim().slice(0, 48)
+            : conn.peer;
+
+          // Deduplicate: if this same phone/PC already had an old ghost connection, evict it cleanly first
+          for (const [oldPeerId, oldP] of Array.from(state.participants.entries())) {
+            if (!oldP.isHost && oldPeerId !== conn.peer && oldP.clientId && oldP.clientId === guestClientId) {
+              const oldConn = state.guestConnections.get(oldPeerId);
+              if (oldConn) {
+                try { oldConn.close(); } catch {}
+              }
+              state.guestConnections.delete(oldPeerId);
+              state.participants.delete(oldPeerId);
+              state.lastSeenMap.delete(oldPeerId);
+              cleanupPeerMedia(oldPeerId);
+              broadcastFromHost({ type: 'peer_left', peerId: oldPeerId, name: oldP.name }, conn.peer);
+            }
+          }
+
           const participant = {
             id: conn.peer,
+            clientId: guestClientId,
             name: guestName,
             isHost: false,
             micOn: false,
             isSharing: false,
-            color: pickColor(guestName + conn.peer)
+            color: pickColor(guestName + guestClientId)
           };
 
           state.guestConnections.set(conn.peer, conn);
           state.participants.set(conn.peer, participant);
+          state.lastSeenMap.set(conn.peer, Date.now());
 
           conn.send({
             type: 'auth_ok',
@@ -996,9 +1057,28 @@
     });
   }
 
+  function startHostHeartbeatMonitor() {
+    if (state.heartbeatTimer) clearInterval(state.heartbeatTimer);
+    state.heartbeatTimer = setInterval(() => {
+      if (!state.isHost) return;
+      const now = Date.now();
+      for (const [peerId, conn] of Array.from(state.guestConnections.entries())) {
+        const last = state.lastSeenMap.get(peerId) || now;
+        if (now - last > 16000 || !conn.open) {
+          try { conn.close(); } catch {}
+          handleGuestDisconnected(peerId);
+        } else {
+          try { conn.send({ type: 'ping' }); } catch {}
+        }
+      }
+    }, 5000);
+  }
+
   function handleHostReceivedMessage(senderId, data) {
     const sender = state.participants.get(senderId);
     if (!sender) return;
+    state.lastSeenMap.set(senderId, Date.now());
+    if (data.type === 'pong' || data.type === 'ping') return;
 
     switch (data.type) {
       case 'chat': {
@@ -1133,6 +1213,7 @@
 
     state.guestConnections.delete(peerId);
     state.participants.delete(peerId);
+    state.lastSeenMap.delete(peerId);
     cleanupPeerMedia(peerId);
 
     if (state.activeSharerId === peerId) {
@@ -1153,12 +1234,20 @@
     }
   }
 
-  // ==================== GUEST FLOW ====================
-  async function joinGuestRoom(name, roomCode, password) {
-    setLobbyLoading(true);
-    showLobbyError('');
+  // ==================== GUEST FLOW & AUTO-RECONNECT ====================
+  async function joinGuestRoom(name, roomCode, password, isReconnect = false) {
+    if (!isReconnect) {
+      setLobbyLoading(true);
+      showLobbyError('');
+    }
+    state.manualLeave = false;
 
     try {
+      if (state.peer) {
+        try { state.peer.destroy(); } catch {}
+        state.peer = null;
+      }
+
       const { peer, id } = await createPeerInstance(null);
       state.peer = peer;
       state.myPeerId = id;
@@ -1182,9 +1271,9 @@
             done = true;
             reject(new Error('Odaya bağlanılamadı. Oda kodunu kontrol edin veya oda sahibinin çevrimiçi olduğundan emin olun.'));
           }
-        }, 12000);
+        }, 16000);
 
-        conn.on('open', () => conn.send({ type: 'auth', name, password }));
+        conn.on('open', () => conn.send({ type: 'auth', name, password, clientId: state.clientId }));
 
         conn.on('data', (data) => {
           if (!data || typeof data !== 'object') return;
@@ -1198,11 +1287,15 @@
             if (data.type === 'auth_ok') {
               done = true;
               clearTimeout(timeout);
-              handleGuestAuthOk(data);
+              handleGuestAuthOk(data, isReconnect);
               resolve();
               return;
             }
           } else {
+            if (data.type === 'ping') {
+              if (conn.open) conn.send({ type: 'pong' });
+              return;
+            }
             if (data.type === 'kicked') kickedReason = data.message || 'Odadan çıkarıldınız.';
             handleGuestReceivedMessage(data);
           }
@@ -1221,39 +1314,92 @@
             done = true;
             clearTimeout(timeout);
             reject(new Error('Oda bağlantısı kapandı.'));
+          } else if (kickedReason || state.manualLeave) {
+            leaveRoom(kickedReason || 'Odadan ayrıldın.', true);
           } else {
-            leaveRoom(kickedReason || 'Oda sahibi bağlantıyı kapattı.');
+            attemptGuestReconnect();
           }
         });
       });
     } catch (err) {
       if (state.peer) {
-        state.peer.destroy();
+        try { state.peer.destroy(); } catch {}
         state.peer = null;
       }
-      showLobbyError(err.message);
-      setLobbyLoading(false);
+      if (!isReconnect) {
+        showLobbyError(err.message);
+        setLobbyLoading(false);
+      } else {
+        throw err;
+      }
     }
   }
 
-  function handleGuestAuthOk(data) {
+  async function attemptGuestReconnect() {
+    if (state.reconnecting || state.manualLeave || state.isHost) return;
+    const savedRaw = sessionStorage.getItem('peekroom_active_session');
+    if (!savedRaw) {
+      leaveRoom('Oda bağlantısı kapandı.', true);
+      return;
+    }
+    let saved;
+    try { saved = JSON.parse(savedRaw); } catch {
+      leaveRoom('Oda bağlantısı kapandı.', true);
+      return;
+    }
+
+    state.reconnecting = true;
+    el.connectionDot.classList.remove('online');
+    showToast('Bağlantı yenileniyor...', 'info');
+
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      if (state.manualLeave) {
+        state.reconnecting = false;
+        return;
+      }
+      await new Promise((r) => setTimeout(r, attempt === 1 ? 800 : 2000));
+      try {
+        await joinGuestRoom(saved.name, saved.roomCode, saved.password, true);
+        state.reconnecting = false;
+        el.connectionDot.classList.add('online');
+        showToast('Odaya yeniden bağlanıldı!', 'success');
+        return;
+      } catch {
+        // Retry next attempt
+      }
+    }
+
+    state.reconnecting = false;
+    leaveRoom('Oda bağlantısı koptu veya oda sahibi kapattı.', true);
+  }
+
+  function handleGuestAuthOk(data, isReconnect = false) {
     state.hasPassword = Boolean(data.hasPassword);
     state.roomSettings = data.roomSettings || { locked: false, hostOnlyShare: false, allowGuestDraw: true };
     state.activeSharerId = data.activeSharerId || null;
     state.activeShareMeta = data.activeShareMeta || '';
     state.penSegments = Array.isArray(data.penSegments) ? data.penSegments : [];
 
+    sessionStorage.setItem('peekroom_active_session', JSON.stringify({
+      name: state.myName,
+      roomCode: state.roomCode,
+      password: state.roomPassword
+    }));
+
     state.participants.clear();
     for (const p of data.participants || []) state.participants.set(p.id, p);
 
     enterRoomUI();
-    addSystemMessage(`"${state.roomCode}" odasına katıldın.`);
+    el.connectionDot.classList.add('online');
 
-    for (const msg of data.chatHistory || []) {
-      state.chatHistory.push(msg);
-      renderChatMessage(msg, true);
+    if (!isReconnect) {
+      addSystemMessage(`"${state.roomCode}" odasına katıldın.`);
+      for (const msg of data.chatHistory || []) {
+        state.chatHistory.push(msg);
+        renderChatMessage(msg, true);
+      }
+      showToast('Odaya bağlandın!', 'success');
     }
-    showToast('Odaya bağlandın!', 'success');
   }
 
   function handleGuestReceivedMessage(data) {
@@ -2199,6 +2345,16 @@
     el.fsChatInput.addEventListener('blur', () => showStageControls(true));
 
     setupKeyboardShortcuts();
+
+    // Auto-reconnect when returning to the app/tab on iOS/Android
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !state.isHost && !state.manualLeave) {
+        if (!el.roomView.classList.contains('hidden')) {
+          const dead = !state.hostConnection || !state.hostConnection.open;
+          if (dead) attemptGuestReconnect();
+        }
+      }
+    });
 
     window.addEventListener('beforeunload', () => {
       if (state.peer) state.peer.destroy();
