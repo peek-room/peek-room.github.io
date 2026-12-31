@@ -46,3 +46,29 @@ test('Only raise a lower explicit sender cap, preserving bitrate and resolution'
   assert.equal(params.encodings[0].maxBitrate,6500000);
   assert.equal(params.degradationPreference,'maintain-resolution');
 });
+
+test('Prefer efficient H264, use smooth VP8 on software encoders, tolerate missing probes', async () => {
+  const { chooseCodec, presets } = window.PeekScreen;
+  const probe = hardware => ({encodingInfo: async ({video}) => ({
+    supported:true, smooth:true, powerEfficient:hardware && video.contentType === 'video/H264'
+  })});
+  assert.equal(await chooseCodec(probe(true), presets.auto60),'h264');
+  assert.equal(await chooseCodec(probe(false), presets.auto60),'vp8');
+  assert.equal(await chooseCodec(null, presets.auto60),'h264');
+});
+
+test('Adaptive mode has a scale floor, waits before restoring, ignores low source FPS', async () => {
+  const params = {encodings:[{}]};
+  const scales=[];
+  const update=window.PeekScreen.adaptiveSender({
+    getParameters:()=>params, setParameters:p=>scales.push(p.encodings[0].scaleResolutionDownBy)
+  },1080);
+  for(let i=0;i<4;i++)await update({capture:24,fps:24,limitation:'none'});
+  assert.equal(scales.length,0);
+  for(let i=0;i<6;i++)await update({capture:60,fps:29,limitation:'bandwidth',frameHeight:i<2?866:720});
+  assert.deepEqual(scales,[866/720]);
+  for(let i=0;i<19;i++)await update({capture:60,fps:58,limitation:'none'});
+  assert.equal(scales.length,1);
+  await update({capture:60,fps:58,limitation:'none'});
+  assert.deepEqual(scales,[866/720,1]);
+});

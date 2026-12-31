@@ -5,9 +5,57 @@
     '720p30': { width: 1280, height: 720, frameRate: 30, bitrate: 2_800_000, label: '720p 30FPS' },
     '720p60': { width: 1280, height: 720, frameRate: 60, bitrate: 4_500_000, label: '720p 60FPS' },
     '1080p30': { width: 1920, height: 1080, frameRate: 30, bitrate: 4_500_000, label: '1080p 30FPS' },
-    '1080p60': { width: 1920, height: 1080, frameRate: 60, bitrate: 6_500_000, label: '1080p 60FPS' }
+    '1080p60': { width: 1920, height: 1080, frameRate: 60, bitrate: 6_500_000, label: '1080p 60FPS' },
+    'auto60': { width: 1920, height: 1080, frameRate: 60, bitrate: 6_500_000, adaptive: true, label: 'Akıcı 60 FPS' }
   };
 
+  // Probe before the share button is clicked, without delaying getDisplayMedia.
+  async function chooseCodec(capabilities, preset) {
+    if (!capabilities?.encodingInfo) return 'h264';
+    const probe = contentType => capabilities.encodingInfo({
+      type: 'webrtc', video: { contentType, width: preset.width, height: preset.height,
+        bitrate: preset.bitrate, framerate: preset.frameRate }
+    });
+    try {
+      const [h264, vp8] = await Promise.all([probe('video/H264'), probe('video/VP8')]);
+      if (h264.supported && h264.powerEfficient && h264.smooth) return 'h264';
+      if (vp8.supported && vp8.smooth) return 'vp8';
+    } catch { /* Older browsers may not support WebRTC capability probes. */ }
+    return 'h264';
+  }
+
+  // Only the opt-in adaptive mode may resize the outgoing video. Never use
+  // the preview size as the output size and never compound scale factors.
+  function adaptiveSender(sender, height) {
+    let low = 0, recovered = 0, pending = false, reduced = false;
+    let recoverySamples = 20;
+    return async ({ fps, capture, limitation, frameHeight }) => {
+      if (!sender || pending) return;
+      const limited = limitation === 'cpu' || limitation === 'bandwidth';
+      const pressure = limited || (capture >= 50 && fps < capture * 0.86);
+      low = fps > 0 && fps < 50 && pressure ? low + 1 : 0;
+      recovered = fps >= 56 && !limited ? recovered + 1 : 0;
+      if (low < 2 && (!reduced || recovered < recoverySamples)) return;
+      const restore = recovered >= recoverySamples;
+      low = recovered = 0;
+      pending = true;
+      try {
+        const params = sender.getParameters();
+        if (params.encodings?.length !== 1) return;
+        const enc = params.encodings[0];
+        // The selected tab can be shorter than the capture settings at startup.
+        const current = enc.scaleResolutionDownBy || 1;
+        const sourceHeight = frameHeight ? frameHeight * current : height;
+        const scale = restore ? 1 : Math.min(1.5, sourceHeight / 720);
+        if (!(scale >= 1) || Math.abs(current - scale) < 0.005) return;
+        enc.scaleResolutionDownBy = scale;
+        await sender.setParameters(params);
+        reduced = !restore;
+        if (restore) recoverySamples = Math.min(120, recoverySamples * 2);
+      } catch { /* Browsers without dynamic scaling keep the selected preset. */ }
+      finally { pending = false; }
+    };
+  }
 
   async function tune(track, preset) {
     if ('contentHint' in track) track.contentHint = 'motion';
@@ -100,7 +148,8 @@
         ['Yakalama ' + format(capture), 'Kodlama ' + format(encoded), 'Gönderim ' + format(transport), reason]
       )].filter(Boolean).join(' • ');
       last = current;
-      return { fps, ping, detail, capture, fallback: receiver && !played && fps > 0 };
+      return { fps, ping, detail, capture, encoded, frameHeight: rtp?.frameHeight, limitation: rtp?.qualityLimitationReason,
+        fallback: receiver && !played && fps > 0 };
     }
 
     return { sample, stop() {
@@ -109,5 +158,5 @@
     }};
   }
 
-  window.PeekScreen = { presets: QUALITY_PRESETS, tune, tuneSender, createMeter };
+  window.PeekScreen = { presets: QUALITY_PRESETS, tune, tuneSender, createMeter, chooseCodec, adaptiveSender };
 })();

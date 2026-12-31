@@ -15,6 +15,9 @@
   ];
 
   const QUALITY_PRESETS = PeekScreen.presets;
+  let fastCodec = 'h264';
+  PeekScreen.chooseCodec(navigator.mediaCapabilities, QUALITY_PRESETS['1080p60'])
+    .then(codec => { fastCodec = codec; });
 
   function isSfuMode() {
     return Boolean(LIVEKIT_TOKEN_ENDPOINT && window.LivekitClient);
@@ -469,8 +472,8 @@
   }
 
   // ==================== LIVE CONNECTION STATS (PING / FPS) ====================
-  let statsMeter, statsToast;
-  function startStatsMonitor(isLocalPreview) {
+  let statsMeter, statsToast, publisherStats;
+  function startStatsMonitor(isLocalPreview, adapt) {
     stopStatsMonitor();
     el.netStatsPill.classList.remove('hidden');
     const meter = statsMeter = PeekScreen.createMeter(el.screenVideo, !isLocalPreview);
@@ -487,7 +490,8 @@
       } catch { /* Playback counters are independent of WebRTC availability. */ }
       finally { busy = false; }
       if (statsMeter !== meter) return;
-      const { fps, ping, detail, fallback, capture } = meter.sample(report);
+      const sample = meter.sample(report);
+      const { fps, ping, detail, fallback, capture, encoded, limitation } = sample;
       const alone = isLocalPreview && (state.lkRoom
         ? state.lkRoom.remoteParticipants.size === 0
         : state.participants.size <= 1);
@@ -499,10 +503,19 @@
         el.netStatsDot.className = 'net-dot';
         return;
       }
+      if (isLocalPreview && state.lkRoom && Number.isFinite(fps)) {
+        adapt?.(sample);
+        // Only transient frame counters, sent to current room participants.
+        const bytes = new TextEncoder().encode(JSON.stringify({
+          type: 'stream_rates', capture, encoded, fps, limitation
+        }));
+        state.lkRoom.localParticipant.publishData(bytes, { reliable: false }).catch(() => {});
+      }
       const rate = fps == null ? '-- FPS' : fps + ' FPS' + (fallback ? ' (alım)' : '');
       const delay = ping != null ? ping + ' ms' : (state.lkRoom ? 'SFU' : '-- ms');
       el.netStatsText.textContent = !report && isLocalPreview ? 'Yerel Önizleme' : rate + ' • ' + delay;
-      el.netStatsPill.title = detail;
+      el.netStatsPill.title = !isLocalPreview && publisherStats && performance.now() - publisherStats.time < 6000
+        ? detail + ' • ' + publisherStats.text : detail;
       const bad = ping >= 180 || (fps != null && fps < 12);
       const warn = ping >= 80 || (fps != null && fps < 22);
       el.netStatsDot.className = 'net-dot ' + (bad ? 'bad' : warn ? 'warn' : 'good');
@@ -512,6 +525,7 @@
   }
 
   function stopStatsMonitor() {
+    publisherStats = null;
     statsToast?.remove();
     statsToast = null;
     statsMeter?.stop();
@@ -921,7 +935,7 @@
           if (state.roomSettings.hostOnlyShare && participant.identity !== tokenData.hostId) return;
           state.lkScreenTrack = track;
           state.activeSharerId = participant.identity;
-          showStageVideo(new MediaStream([track.mediaStreamTrack]), participant.name || 'Katılımcı', 'SFU • H.264', false);
+          showStageVideo(new MediaStream([track.mediaStreamTrack]), participant.name || 'Katılımcı', 'SFU', false);
           syncLiveKitParticipants();
         } else if (publication.source === Track.Source.ScreenShareAudio && track.kind === Track.Kind.Audio) {
           if (state.lkScreenAudioEl) {
@@ -992,6 +1006,16 @@
         if (['sfu_welcome', 'sfu_rejected', 'room_settings', 'force_mute', 'kicked'].includes(data.type) && !fromHost) return;
         if (['draw_segment', 'draw_clear'].includes(data.type) && !fromHost && !state.roomSettings.allowGuestDraw) return;
         switch (data.type) {
+          case 'stream_rates': {
+            if (senderId !== state.activeSharerId || state.localScreenStream) return;
+            const values = [data.capture, data.encoded, data.fps];
+            if (!values.every(n => Number.isFinite(n) && n >= 0 && n <= 500)) return;
+            const limit = data.limitation === 'cpu' ? ' (CPU)' :
+              data.limitation === 'bandwidth' ? ' (ağ)' : '';
+            publisherStats = { time: performance.now(),
+              text: 'Yayıncı yakalama/kodlama/gönderim ' + values.map(Math.round).join('/') + ' FPS' + limit };
+            break;
+          }
           case 'sfu_hello': {
             if (!state.isHost || !senderId) return;
             sendSfuData({
@@ -1942,7 +1966,7 @@
     const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p60'];
     const includeAudio = el.systemAudioToggle.checked;
 
-    // LiveKit SFU single-encode H.264 high-FPS screen share + clean high-bitrate Opus audio
+    // Keep a single encoding and avoid an extra backup stream.
     if (state.lkRoom) {
       try {
         const { Track, AudioPresets } = window.LivekitClient;
@@ -1963,7 +1987,8 @@
             contentHint: 'motion'
           },
           {
-            videoCodec: 'h264',
+            videoCodec: preset.frameRate === 60 ? fastCodec : 'h264',
+            backupCodec: false,
             simulcast: false,
             degradationPreference: 'maintain-resolution',
             audioPreset: screenAudioPreset,
@@ -1971,7 +1996,8 @@
             red: true,
             screenShareEncoding: {
               maxBitrate: preset.bitrate,
-              maxFramerate: preset.frameRate
+              maxFramerate: preset.frameRate,
+              priority: 'high'
             }
           }
         );
@@ -1987,7 +2013,9 @@
           state.activeSharerId = state.myPeerId;
           state.activeShareMeta = `${preset.label} • SFU`;
           pub.videoTrack.mediaStreamTrack.onended = () => stopScreenShare(true);
-          showStageVideo(state.localScreenStream, `${state.myName} (Sen)`, state.activeShareMeta, true);
+          const adapt = preset.adaptive ? PeekScreen.adaptiveSender(screenTrack.sender,
+            screenTrack.mediaStreamTrack.getSettings().height) : null;
+          showStageVideo(state.localScreenStream, `${state.myName} (Sen)`, state.activeShareMeta, true, adapt);
         }
         updateControlButtons();
         syncLiveKitParticipants();
@@ -2288,7 +2316,7 @@
   }
 
   // ==================== STAGE VIDEO UI ====================
-  function showStageVideo(stream, presenterName, metaLabel, isLocalPreview) {
+  function showStageVideo(stream, presenterName, metaLabel, isLocalPreview, adapt) {
     el.stageEmpty.classList.add('hidden');
     el.stageVideoWrapper.classList.remove('hidden');
     el.screenVideo.srcObject = stream;
@@ -2310,7 +2338,7 @@
 
     state.canvasDirty = true;
     startAnnotationRenderLoop();
-    startStatsMonitor(isLocalPreview);
+    startStatsMonitor(isLocalPreview, adapt);
     updateFullscreenIcon();
     showStageControls(true);
   }
