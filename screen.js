@@ -100,7 +100,7 @@
         ['Yakalama ' + format(capture), 'Kodlama ' + format(encoded), 'Gönderim ' + format(transport), reason]
       )].filter(Boolean).join(' • ');
       last = current;
-      return { fps, ping, detail, fallback: receiver && !played && fps > 0 };
+      return { fps, ping, detail, capture, fallback: receiver && !played && fps > 0 };
     }
 
     return { sample, stop() {

@@ -294,6 +294,7 @@
       toast.style.transition = 'all 0.2s ease';
       setTimeout(() => toast.remove(), 220);
     }, 3200);
+    return toast;
   }
 
   function showLobbyError(msg) {
@@ -468,7 +469,7 @@
   }
 
   // ==================== LIVE CONNECTION STATS (PING / FPS) ====================
-  let statsMeter;
+  let statsMeter, statsToast;
   function startStatsMonitor(isLocalPreview) {
     stopStatsMonitor();
     el.netStatsPill.classList.remove('hidden');
@@ -486,7 +487,18 @@
       } catch { /* Playback counters are independent of WebRTC availability. */ }
       finally { busy = false; }
       if (statsMeter !== meter) return;
-      const { fps, ping, detail, fallback } = meter.sample(report);
+      const { fps, ping, detail, fallback, capture } = meter.sample(report);
+      const alone = isLocalPreview && (state.lkRoom
+        ? state.lkRoom.remoteParticipants.size === 0
+        : state.participants.size <= 1);
+      if (alone) {
+        el.netStatsText.textContent = Number.isFinite(capture)
+          ? 'Önizleme • Yakalama ' + Math.round(capture) + ' FPS'
+          : 'Yerel Önizleme';
+        el.netStatsPill.title = 'Odada yalnızsın. ' + detail;
+        el.netStatsDot.className = 'net-dot';
+        return;
+      }
       const rate = fps == null ? '-- FPS' : fps + ' FPS' + (fallback ? ' (alım)' : '');
       const delay = ping != null ? ping + ' ms' : (state.lkRoom ? 'SFU' : '-- ms');
       el.netStatsText.textContent = !report && isLocalPreview ? 'Yerel Önizleme' : rate + ' • ' + delay;
@@ -500,6 +512,8 @@
   }
 
   function stopStatsMonitor() {
+    statsToast?.remove();
+    statsToast = null;
     statsMeter?.stop();
     statsMeter = null;
     clearInterval(state.statsTimer);
@@ -2619,7 +2633,10 @@
 
   // ==================== EVENT LISTENERS ====================
   function bindEvents() {
-    el.netStatsPill.addEventListener('click', () => showToast(el.netStatsPill.title, 'info'));
+    el.netStatsPill.addEventListener('click', () => {
+      statsToast?.remove();
+      statsToast = showToast(el.netStatsPill.title, 'info');
+    });
     el.tabCreate.addEventListener('click', () => switchLobbyTab('create'));
     el.tabJoin.addEventListener('click', () => switchLobbyTab('join'));
 
