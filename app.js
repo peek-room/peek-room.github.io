@@ -2761,7 +2761,7 @@
       showStageControls(true);
     });
 
-    // Auto-hide stage controls: tap bare video to toggle, tap controls to keep visible
+    // Auto-hide stage controls: tap bare video to toggle on touch/click; hover/move mouse on PC only
     el.stageVideoWrapper.addEventListener('click', (e) => {
       if (state.drawMode) return;
       const onControl = e.target.closest('.video-overlay-top, .reaction-bar, .fs-chat-form, .draw-toolbar');
@@ -2774,6 +2774,20 @@
       } else {
         hideStageControls();
       }
+    });
+
+    let lastMouseRevealTs = 0;
+    el.stageVideoWrapper.addEventListener('pointermove', (e) => {
+      if (e.pointerType !== 'mouse') return; // PC mouse only, never touch!
+      const now = performance.now();
+      if (now - lastMouseRevealTs < 200) return;
+      lastMouseRevealTs = now;
+      showStageControls(true);
+    });
+
+    el.stageVideoWrapper.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      hideStageControls();
     });
 
     el.fsChatInput.addEventListener('focus', () => showStageControls(false));
