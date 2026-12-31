@@ -17,4 +17,5 @@ Sekme yenilendiğinde LiveKit oturumu için sessionStorage içindeki geçici eri
 
 ## Görüntü
 
-Varsayılan hedef 720p 60 FPS. 480p 30, 720p 30 ve 1080p 30/60 seçenekleri de var. Kaliteyi paylaşımı başlatmadan seçin. H.264 ile tek video akışı gönderilir. Gösterge WebRTC istatistiklerini okur. Sabit bir pencere az kare üretebilir. Hareketli görüntüyle hem gönderen hem alıcı değerlerini kontrol edin. Ağ ve işlemci kapasitesi gerçek hızı etkiler.
+Varsayılan hedef 720p 60 FPS. 480p 30, 720p 30 ve 1080p 30/60 seçenekleri de var. Kaliteyi paylaşımı başlatmadan seçin. H.264 ile tek video akışı gönderilir. Gösterge yayıncıda WebRTC gönderim hızını, izleyicide son ölçüm aralığında oynatılan kare hızını gösterir. Tarayıcı oynatma sayacı sağlamazsa alıcı WebRTC istatistikleri kullanılır. Sabit bir pencere az kare üretebilir. Hareketli görüntüyle hem gönderen hem alıcı değerlerini kontrol edin. Ağ ve işlemci kapasitesi gerçek hızı etkiler.
+

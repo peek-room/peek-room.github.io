@@ -472,6 +472,7 @@
     stopStatsMonitor();
     el.netStatsPill.classList.remove('hidden');
 
+    const playbackFps = PeekScreen.playbackMeter(el.screenVideo);
     const poll = async () => {
       // LiveKit SFU Stats Mode
       if (state.lkRoom && state.lkScreenTrack) {
@@ -489,6 +490,7 @@
               }
             });
           }
+          if (!state.localScreenStream) fps = playbackFps() ?? fps;
           const fpsText = fps != null ? `${fps} FPS` : '-- FPS';
           const rttText = rttMs != null ? `${rttMs} ms` : 'SFU';
           el.netStatsText.textContent = `${fpsText} • ${rttText}`;
@@ -537,6 +539,7 @@
           }
         });
 
+        if (isReceiver) fps = playbackFps() ?? fps;
         const fpsText = fps != null ? `${fps} FPS` : '-- FPS';
         const rttText = rttMs != null ? `${rttMs} ms` : '-- ms';
         el.netStatsText.textContent = `${fpsText} • ${rttText}`;

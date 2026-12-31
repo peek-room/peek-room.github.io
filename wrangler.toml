@@ -1,8 +1,12 @@
 name = "peek-room"
 main = "cloudflare-worker.js"
-compatibility_date = "2025-04-01"
+compatibility_date = "2026-12-31"
 keep_vars = true
 workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = true
 
 [[durable_objects.bindings]]
 name = "ROOMS"

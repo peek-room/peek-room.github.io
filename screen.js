@@ -20,5 +20,20 @@
     } catch { /* Some mobile browsers only support initial capture constraints. */ }
   }
 
-  window.PeekScreen = { presets: QUALITY_PRESETS, tune };
+  // Use presented frames on receivers, including browsers without RTP framesPerSecond.
+  function playbackMeter(video) {
+    let previous;
+    return () => {
+      const quality = video.getVideoPlaybackQuality?.();
+      if (!quality) return null;
+      const frames = quality.totalVideoFrames - quality.droppedVideoFrames;
+      const time = performance.now();
+      const last = previous;
+      previous = { frames, time };
+      if (!last || frames < last.frames || time - last.time < 500) return null;
+      return Math.round(1000 * (frames - last.frames) / (time - last.time));
+    };
+  }
+
+  window.PeekScreen = { presets: QUALITY_PRESETS, tune, playbackMeter };
 })();
