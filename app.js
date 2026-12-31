@@ -55,9 +55,11 @@
     outgoingMicCalls: new Map(),
     incomingMicAudios: new Map(),
 
-    // Live Stats (Ping / FPS)
+    // Live Stats (Ping / FPS) & Auto-hide controls
     statsTimer: null,
     pseudoFullscreen: false,
+    controlsHideTimer: null,
+    controlsHidden: false,
 
     // Drawing (Zero-freeze overlay canvas)
     drawMode: false,
@@ -320,6 +322,27 @@
     if (!target) return false;
     const tag = target.tagName;
     return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  }
+
+  // ==================== AUTO-HIDE VIDEO OVERLAY CONTROLS ====================
+  function showStageControls(autoHide = true) {
+    state.controlsHidden = false;
+    el.stageVideoWrapper.classList.remove('controls-hidden');
+    clearTimeout(state.controlsHideTimer);
+    if (autoHide) {
+      state.controlsHideTimer = setTimeout(() => {
+        // Keep controls visible while user is typing in fullscreen chat or actively drawing
+        if (document.activeElement === el.fsChatInput || state.drawMode) return;
+        hideStageControls();
+      }, 3500);
+    }
+  }
+
+  function hideStageControls() {
+    if (document.activeElement === el.fsChatInput || state.drawMode) return;
+    clearTimeout(state.controlsHideTimer);
+    state.controlsHidden = true;
+    el.stageVideoWrapper.classList.add('controls-hidden');
   }
 
   // ==================== MOBILE-FRIENDLY FULLSCREEN ====================
@@ -1620,10 +1643,14 @@
     startAnnotationRenderLoop();
     startStatsMonitor();
     updateFullscreenIcon();
+    showStageControls(true);
   }
 
   function clearStageVideo() {
     if (state.pseudoFullscreen) toggleFullscreen();
+    clearTimeout(state.controlsHideTimer);
+    state.controlsHidden = false;
+    el.stageVideoWrapper.classList.remove('controls-hidden');
     setDrawMode(false);
     stopAnnotationRenderLoop();
     stopStatsMonitor();
@@ -2149,7 +2176,27 @@
       e.preventDefault();
       sendChatMessage(el.fsChatInput.value);
       el.fsChatInput.value = '';
+      el.fsChatInput.blur();
+      showStageControls(true);
     });
+
+    // Auto-hide stage controls: tap bare video to toggle, tap controls to keep visible
+    el.stageVideoWrapper.addEventListener('click', (e) => {
+      if (state.drawMode) return;
+      const onControl = e.target.closest('.video-overlay-top, .reaction-bar, .fs-chat-form, .draw-toolbar');
+      if (onControl) {
+        showStageControls(true);
+        return;
+      }
+      if (state.controlsHidden) {
+        showStageControls(true);
+      } else {
+        hideStageControls();
+      }
+    });
+
+    el.fsChatInput.addEventListener('focus', () => showStageControls(false));
+    el.fsChatInput.addEventListener('blur', () => showStageControls(true));
 
     setupKeyboardShortcuts();
 
