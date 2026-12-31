@@ -1,27 +1,20 @@
-# PeekRoom — Özel Ekran Paylaşımı, Canlı Çizim & Sohbet
+# PeekRoom
 
-**PeekRoom**, tamamen tarayıcı üzerinde çalışan (sunucusuz), **GitHub Pages** ile ücretsiz ve anında yayınlanabilen özel oda tabanlı ekran paylaşımı, canlı çizim, sesli görüşme ve anlık mesajlaşma uygulamasıdır.
+Tarayıcıda özel oda, ekran ve sistem sesi paylaşımı, mikrofon, sohbet, emoji ve ekran üzerinde canlı çizim.
 
-## Özellikler
+## Çalışma şekli
 
-- **Özel Odalar & Davet Linki:** Rastgele veya özel oda kodu oluşturun, tek tıkla `?room=KOD` formatında paylaşım linki kopyalayın.
-- **İsteğe Bağlı Oda Şifresi:** Odanızı şifre ile koruyarak sadece izin verdiğiniz kişilerin katılmasını sağlayın.
-- **Yüksek Kaliteli Ekran Paylaşımı:** `720p 30/60 FPS` ve `1080p 30/60 FPS` seçenekleri, sistem sesi, tam ekran ve Resim İçinde Resim (PiP) desteği.
-- **Sıfır-Donma Ekran Üzeri Çizim (Annotation):** Video akışına müdahale etmeden üst katmanda (overlay canvas) çalışan kalem, otomatik silinen lazer işaretçi ve renk paleti.
-- **Oda Sahibi Yetkileri:** Odayı kilitleme, sadece oda sahibi ekran paylaşsın kuralı, misafir çizim izni, mikrofon susturma ve odadan çıkarma.
-- **Sinema Modu Mesaj Popup'ı & Bildirim Sesi:** Tam ekranda film/dizi izlerken bile sol altta beliren şık mesaj bildirimleri ve açılıp kapatılabilen Web Audio bildirim sesi.
+GitHub Pages statik arayüzü sunar. LiveKit Cloud ses ve görüntüyü iletir. Cloudflare Worker her oda kodu için bir Durable Object kullanır. Oda açma, şifre kontrolü, kilit ve oturum yenileme burada yapılır. Tarayıcıya yönetici API yetkisi verilmez. Misafir çizim izni, susturma ve odadan çıkarma uygulama düzeyindedir. Çıkarma kalıcı yasak değildir.
 
-## GitHub Pages Üzerinde Yayınlama
+Sekme yenilendiğinde LiveKit oturumu için sessionStorage içindeki geçici erişim bileti kullanılır. Bu bileti paylaşmayın. Oda sahibi çıkınca giriş kapanır. Bağlantı aniden kesilirse beş dakika boyunca sahipten yenileme beklenir. Parola tarayıcı depolamasına yazılmaz. PeerJS yedek modunda şifreli odaya sayfa yenilendikten sonra tekrar parola girilir.
 
-1. Repo ayarlarından görünürlüğü **Public** yapın.
-2. **Settings → Pages** bölümüne gidin.
-3. **Source** olarak `Deploy from a branch`, dal olarak `main` ve klasör olarak `/ (root)` seçip **Save** butonuna tıklayın.
-4. 1-2 dakika içinde uygulamanız `https://peek-room.github.io/` adresinde canlıya alınacaktır.
+## Kurulum
 
-## Yerel Olarak Çalıştırma
+1. LiveKit projesi oluşturun. wrangler.toml içindeki Worker adını ayarlayın. Yeni kurulumda LIVEKIT_URL değişkenini tanımlayın ve LIVEKIT_API_KEY ile LIVEKIT_API_SECRET değerlerini Cloudflare Secrets bölümüne ekleyin. Anahtarları depoya koymayın.
+2. Node.js 24 ile `node --test room.test.mjs` ve `npx wrangler deploy --dry-run` çalıştırın. Ardından `npx wrangler deploy` ile Worker ve ROOMS bağlamasını yayınlayın.
+3. app.js içindeki LIVEKIT_TOKEN_ENDPOINT adresini kendi Worker adresinizle eşleştirin. GitHub Pages ayarlarında main dalının kökünü yayınlayın. Worker ayrıca dağıtılır. Pages tek başına Worker kodunu çalıştırmaz.
+4. Yerel deneme için `python -m http.server 8080` çalıştırıp http://localhost:8080 adresini açın. Varsayılan adres canlı Worker kullanır. PeerJS için adresi boş bırakabilirsiniz.
 
-```bash
-python -m http.server 8080
-```
+## Görüntü
 
-Ardından tarayıcıdan `http://localhost:8080` adresini açın.
+Varsayılan hedef 720p 60 FPS. 480p 30, 720p 30 ve 1080p 30/60 seçenekleri de var. Kaliteyi paylaşımı başlatmadan seçin. H.264 ile tek video akışı gönderilir. Gösterge WebRTC istatistiklerini okur. Sabit bir pencere az kare üretebilir. Hareketli görüntüyle hem gönderen hem alıcı değerlerini kontrol edin. Ağ ve işlemci kapasitesi gerçek hızı etkiler.

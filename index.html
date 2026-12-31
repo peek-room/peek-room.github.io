@@ -17,9 +17,11 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="styles.css?v=14" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
-  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.js" defer></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
-  <script src="app.js?v=16" defer></script>
+  <script src="screen.js?v=1" defer></script>
+  <script src="room-gate.js?v=1" defer></script>
+  <script src="app.js?v=17" defer></script>
 </head>
 <body>
   <!-- Toast Container -->
@@ -299,8 +301,8 @@
               <i data-lucide="sliders-horizontal"></i>
               <select id="quality-select">
                 <option value="480p30">480p • 30 FPS (Hızlı)</option>
-                <option value="720p30" selected>720p • 30 FPS</option>
-                <option value="720p60">720p • 60 FPS</option>
+                <option value="720p30">720p • 30 FPS</option>
+                <option value="720p60" selected>720p • 60 FPS</option>
                 <option value="1080p30">1080p • 30 FPS</option>
                 <option value="1080p60">1080p • 60 FPS</option>
               </select>

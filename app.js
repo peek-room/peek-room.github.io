@@ -14,13 +14,7 @@
     { urls: 'stun:stun.cloudflare.com:3478' }
   ];
 
-  const QUALITY_PRESETS = {
-    '480p30': { width: 854, height: 480, frameRate: 30, bitrate: 1_500_000, label: '480p 30FPS' },
-    '720p30': { width: 1280, height: 720, frameRate: 30, bitrate: 2_800_000, label: '720p 30FPS' },
-    '720p60': { width: 1280, height: 720, frameRate: 60, bitrate: 4_500_000, label: '720p 60FPS' },
-    '1080p30': { width: 1920, height: 1080, frameRate: 30, bitrate: 4_500_000, label: '1080p 30FPS' },
-    '1080p60': { width: 1920, height: 1080, frameRate: 60, bitrate: 6_500_000, label: '1080p 60FPS' }
-  };
+  const QUALITY_PRESETS = PeekScreen.presets;
 
   function isSfuMode() {
     return Boolean(LIVEKIT_TOKEN_ENDPOINT && window.LivekitClient);
@@ -764,6 +758,10 @@
   }
 
   function initFromUrl() {
+    try {
+      const old = JSON.parse(sessionStorage.getItem('peekroom_active_session'));
+      if (old && 'password' in old) sessionStorage.removeItem('peekroom_active_session');
+    } catch {}
     el.createRoomCode.value = generateRoomCode();
     const savedName = localStorage.getItem('peekroom_name');
     if (savedName) {
@@ -788,8 +786,11 @@
             const saved = JSON.parse(savedRaw);
             if (saved && saved.roomCode === normalized && saved.name) {
               el.joinName.value = saved.name;
-              el.joinPassword.value = saved.password || '';
-              setTimeout(() => joinGuestRoom(saved.name, saved.roomCode, saved.password || '', false), 200);
+              if (saved.session && isSfuMode()) {
+                connectLiveKitRoom(saved.name, saved.roomCode, '', false, saved.session);
+              } else if (!saved.hasPassword && !saved.session) {
+                joinGuestRoom(saved.name, saved.roomCode, '', false);
+              }
             }
           }
         } catch {}
@@ -856,11 +857,7 @@
   }
 
   // ==================== LIVEKIT SFU ENGINE ====================
-  async function sha256Short(text) {
-    if (!text) return '';
-    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-    return Array.from(new Uint8Array(buf)).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
-  }
+  let gate = null;
 
   function sendSfuData(payload, destinationIdentities) {
     if (!state.lkRoom || !state.lkRoom.localParticipant) return;
@@ -903,26 +900,26 @@
     renderParticipants();
   }
 
-  async function connectLiveKitRoom(name, roomCode, password, isHost) {
+  async function connectLiveKitRoom(name, roomCode, password, isHost, session) {
     setLobbyLoading(true);
     showLobbyError('');
     state.manualLeave = false;
-
     try {
-      const resp = await fetch(LIVEKIT_TOKEN_ENDPOINT, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ roomCode, name, clientId: state.clientId, isHost })
+      const tokenData = await PeekGate.request(LIVEKIT_TOKEN_ENDPOINT, {
+        action: session ? 'resume' : isHost ? 'create' : 'join',
+        roomCode, name, password, session, clientId: state.clientId
       });
-      const tokenData = await resp.json();
-      if (!resp.ok || !tokenData.token || !tokenData.url) {
-        throw new Error(tokenData.error || 'SFU bağlantı bileti alınamadı.');
+      if (!tokenData.session || !tokenData.token || !tokenData.hostId) {
+        throw new Error('Oda servisini güncelleyin.');
       }
+      isHost = tokenData.isHost;
+      gate = PeekGate.open(LIVEKIT_TOKEN_ENDPOINT, roomCode, tokenData);
+      el.createPassword.value = el.joinPassword.value = '';
 
       const { Room, RoomEvent, Track, AudioPresets } = window.LivekitClient;
       const micAudioPreset = (AudioPresets && AudioPresets.music) || { maxBitrate: 48_000 };
       const room = new Room({
-        adaptiveStream: true,
+        adaptiveStream: false,
         dynacast: true,
         audioCaptureDefaults: {
           echoCancellation: true,
@@ -941,10 +938,9 @@
       state.myName = name;
       state.isHost = isHost;
       state.roomCode = roomCode;
-      state.roomPassword = password;
-      state.hasPassword = Boolean(password);
-      state.roomSettings = { locked: false, hostOnlyShare: false, allowGuestDraw: true };
-      const passHash = await sha256Short(password);
+      state.roomPassword = '';
+      state.hasPassword = tokenData.hasPassword;
+      state.roomSettings = tokenData.settings;
 
       room.on(RoomEvent.ParticipantConnected, (p) => {
         syncLiveKitParticipants();
@@ -966,6 +962,7 @@
 
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
         if (publication.source === Track.Source.ScreenShare && track.kind === Track.Kind.Video) {
+          if (state.roomSettings.hostOnlyShare && participant.identity !== tokenData.hostId) return;
           state.lkScreenTrack = track;
           state.activeSharerId = participant.identity;
           showStageVideo(new MediaStream([track.mediaStreamTrack]), participant.name || 'Katılımcı', 'SFU • H.264', false);
@@ -1034,17 +1031,13 @@
         if (!data || typeof data !== 'object') return;
         const senderId = participant ? participant.identity : null;
 
+        if (!senderId || room !== state.lkRoom) return;
+        const fromHost = senderId === tokenData.hostId;
+        if (['sfu_welcome', 'sfu_rejected', 'room_settings', 'force_mute', 'kicked'].includes(data.type) && !fromHost) return;
+        if (['draw_segment', 'draw_clear'].includes(data.type) && !fromHost && !state.roomSettings.allowGuestDraw) return;
         switch (data.type) {
           case 'sfu_hello': {
             if (!state.isHost || !senderId) return;
-            if (state.roomSettings.locked) {
-              sendSfuData({ type: 'sfu_rejected', message: 'Oda sahibi bu odayı yeni girişlere kilitledi.' }, [senderId]);
-              return;
-            }
-            if (state.hasPassword && data.passHash !== passHash) {
-              sendSfuData({ type: 'sfu_rejected', message: 'Oda şifresi hatalı!' }, [senderId]);
-              return;
-            }
             sendSfuData({
               type: 'sfu_welcome',
               hasPassword: state.hasPassword,
@@ -1127,7 +1120,7 @@
       });
 
       // Block joining nonexistent / empty rooms and clear stale invite link
-      if (!isHost && room.remoteParticipants.size === 0) {
+      if (!isHost && !room.remoteParticipants.has(tokenData.hostId)) {
         state.manualLeave = true;
         state.lkRoom = null;
         try { await room.disconnect(); } catch {}
@@ -1139,7 +1132,7 @@
       }
 
       sessionStorage.setItem('peekroom_active_session', JSON.stringify({
-        name, roomCode, password
+        name, roomCode, session: tokenData.session
       }));
 
       syncLiveKitParticipants();
@@ -1150,11 +1143,14 @@
         addSystemMessage(`"${roomCode}" SFU odası oluşturuldu (Yüksek FPS modu).`);
         showToast('Yüksek FPS SFU odası hazır!', 'success');
       } else {
-        sendSfuData({ type: 'sfu_hello', passHash });
+        sendSfuData({ type: 'sfu_hello' }, [tokenData.hostId]);
         addSystemMessage(`"${roomCode}" SFU odasına katıldın.`);
         showToast('Odaya bağlandın!', 'success');
       }
     } catch (err) {
+      gate?.close();
+      gate = null;
+      if (session) sessionStorage.removeItem('peekroom_active_session');
       if (state.lkRoom) {
         try { state.lkRoom.disconnect(); } catch {}
         state.lkRoom = null;
@@ -1240,6 +1236,10 @@
   }
 
   function leaveRoom(reasonMsg, isManual = true) {
+    gate?.close();
+    gate = null;
+    state.roomPassword = '';
+    el.createPassword.value = el.joinPassword.value = '';
     state.manualLeave = isManual;
     state.reconnecting = false;
     if (state.heartbeatTimer) {
@@ -1616,13 +1616,23 @@
     showToast(`${p.name} susturuldu.`, 'info');
   }
 
-  function hostUpdateSettings() {
+  async function hostUpdateSettings() {
     if (!state.isHost) return;
-    state.roomSettings = {
+    const next = {
       locked: el.optLockRoom.checked,
       hostOnlyShare: el.optHostOnlyShare.checked,
       allowGuestDraw: el.optAllowGuestDraw.checked
     };
+    const current = gate;
+    if (current) {
+      try { await current.update(next); }
+      catch (err) {
+        if (current === gate) { applyRoomSettingsUI(); showToast(err.message, 'error'); }
+        return;
+      }
+      if (current !== gate) return;
+    }
+    state.roomSettings = next;
     applyRoomSettingsUI();
     sendControlMessage({ type: 'room_settings', roomSettings: state.roomSettings });
   }
@@ -1782,7 +1792,7 @@
       }
       await new Promise((r) => setTimeout(r, attempt === 1 ? 800 : 2000));
       try {
-        await joinGuestRoom(saved.name, saved.roomCode, saved.password, true);
+        await joinGuestRoom(saved.name, saved.roomCode, state.roomPassword, true);
         state.reconnecting = false;
         el.connectionDot.classList.add('online');
         showToast('Odaya yeniden bağlanıldı!', 'success');
@@ -1806,7 +1816,7 @@
     sessionStorage.setItem('peekroom_active_session', JSON.stringify({
       name: state.myName,
       roomCode: state.roomCode,
-      password: state.roomPassword
+      hasPassword: state.hasPassword
     }));
 
     state.participants.clear();
@@ -1973,7 +1983,7 @@
     }
 
     const presetKey = el.qualitySelect.value;
-    const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p30'];
+    const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p60'];
     const includeAudio = el.systemAudioToggle.checked;
 
     // LiveKit SFU single-encode H.264 high-FPS screen share + clean high-bitrate Opus audio
@@ -1999,6 +2009,7 @@
           {
             videoCodec: 'h264',
             simulcast: false,
+            degradationPreference: 'maintain-framerate',
             audioPreset: screenAudioPreset,
             dtx: false,
             red: true,
@@ -2012,6 +2023,7 @@
         const pub = state.lkRoom.localParticipant.getTrackPublication(Track.Source.ScreenShare);
         if (pub && pub.videoTrack) {
           state.lkScreenTrack = pub.videoTrack;
+          void PeekScreen.tune(pub.videoTrack.mediaStreamTrack, preset);
           state.localScreenStream = new MediaStream([pub.videoTrack.mediaStreamTrack]);
           state.activeSharerId = state.myPeerId;
           state.activeShareMeta = `${preset.label} • SFU`;
@@ -2060,7 +2072,7 @@
 
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
-        if ('contentHint' in videoTrack) videoTrack.contentHint = 'motion';
+        void PeekScreen.tune(videoTrack, preset);
         videoTrack.onended = () => stopScreenShare(true);
       }
 
