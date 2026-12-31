@@ -368,8 +368,10 @@
     const reqFs = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.mozRequestFullScreen || wrapper.msRequestFullscreen;
     if (reqFs) {
       try {
-        await reqFs.call(wrapper);
-        await new Promise((r) => setTimeout(r, 100));
+        await Promise.race([
+          Promise.resolve(reqFs.call(wrapper)).catch(() => {}),
+          new Promise((r) => setTimeout(r, 250))
+        ]);
         if (document.fullscreenElement || document.webkitFullscreenElement) {
           screen.orientation?.lock?.('landscape').catch(() => {});
           state.canvasDirty = true;
