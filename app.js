@@ -362,28 +362,33 @@
       return;
     }
 
-    // Tier 1: Standard / prefixed Fullscreen API on wrapper (Desktop + Android Chrome/Firefox)
-    // Verify that native fullscreen ACTUALLY engaged; many mobile/in-app browsers resolve silently without entering fullscreen!
+    // On iOS (iPhone/iPad — Chrome, Safari, Edge all use WebKit), skip native fullscreen
+    // so Apple's native video player never hijacks the screen and hides chat + emoji reactions.
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
     const wrapper = el.stageVideoWrapper;
-    const reqFs = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.mozRequestFullScreen || wrapper.msRequestFullscreen;
-    if (reqFs) {
-      try {
-        await Promise.race([
-          Promise.resolve(reqFs.call(wrapper)).catch(() => {}),
-          new Promise((r) => setTimeout(r, 250))
-        ]);
-        if (document.fullscreenElement || document.webkitFullscreenElement) {
-          screen.orientation?.lock?.('landscape').catch(() => {});
-          state.canvasDirty = true;
-          updateFullscreenIcon();
-          return;
+    if (!isIOS) {
+      const reqFs = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.mozRequestFullScreen || wrapper.msRequestFullscreen;
+      if (reqFs) {
+        try {
+          await Promise.race([
+            Promise.resolve(reqFs.call(wrapper)).catch(() => {}),
+            new Promise((r) => setTimeout(r, 250))
+          ]);
+          if (document.fullscreenElement || document.webkitFullscreenElement) {
+            screen.orientation?.lock?.('landscape').catch(() => {});
+            state.canvasDirty = true;
+            updateFullscreenIcon();
+            return;
+          }
+        } catch {
+          // Fall through to CSS pseudo-fullscreen
         }
-      } catch {
-        // Fall through to CSS pseudo-fullscreen
       }
     }
 
-    // Tier 2: Guaranteed CSS 100dvh Pseudo-Fullscreen (works on iPhone/iOS, in-app browsers & all mobile screens, keeps chat + reactions!)
+    // Guaranteed CSS 100dvh Pseudo-Fullscreen (used on iOS & any browser where native FS doesn't engage)
     state.pseudoFullscreen = true;
     wrapper.classList.add('pseudo-fullscreen');
     state.canvasDirty = true;
