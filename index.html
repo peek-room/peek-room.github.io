@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PeekRoom — Özel Ekran Paylaşımı & Sohbet</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
+  <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- LOBBY VIEW -->
+  <main id="lobby-view" class="lobby-view">
+    <div class="lobby-bg-glow"></div>
+    <div class="lobby-container">
+      <header class="lobby-header">
+        <div class="brand-badge">
+          <span class="brand-icon"><i data-lucide="monitor-play"></i></span>
+          <span class="brand-name">PeekRoom</span>
+        </div>
+        <h1>Özel Odada Ekran Paylaş & Birlikte İzle</h1>
+        <p class="lobby-subtitle">
+          Sunucusuz, uçtan uca WebRTC bağlantısı ile özel oda oluştur, davet linkini paylaş, ekran üzerine çizim yap ve anlık sohbet et.
+        </p>
+      </header>
+
+      <section class="lobby-card">
+        <div class="lobby-tabs" role="tablist">
+          <button id="tab-create" class="lobby-tab active" role="tab" aria-selected="true" type="button">
+            <i data-lucide="plus-circle"></i>
+            Yeni Oda Oluştur
+          </button>
+          <button id="tab-join" class="lobby-tab" role="tab" aria-selected="false" type="button">
+            <i data-lucide="log-in"></i>
+            Odaya Katıl
+          </button>
+        </div>
+
+        <!-- Create Room Form -->
+        <form id="create-form" class="lobby-form">
+          <div class="form-group">
+            <label for="create-name">Görünen Adın</label>
+            <input id="create-name" type="text" placeholder="Örn. Will" maxlength="24" required autocomplete="nickname" />
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="create-room-code">Oda Kodu</label>
+              <div class="input-with-action">
+                <input id="create-room-code" type="text" class="mono-input" maxlength="12" required />
+                <button id="btn-regen-code" type="button" class="icon-btn" title="Yeni kod üret">
+                  <i data-lucide="refresh-cw"></i>
+                </button>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="create-password">Oda Şifresi <span class="optional-tag">(İsteğe bağlı)</span></label>
+              <input id="create-password" type="password" placeholder="Şifresiz için boş bırak" maxlength="32" />
+            </div>
+          </div>
+
+          <button id="btn-create-submit" type="submit" class="btn btn-primary btn-full">
+            <i data-lucide="sparkles"></i>
+            <span>Odayı Başlat</span>
+          </button>
+        </form>
+
+        <!-- Join Room Form -->
+        <form id="join-form" class="lobby-form hidden">
+          <div id="invite-banner" class="invite-banner hidden">
+            <i data-lucide="link-2"></i>
+            <span>Davet linki algılandı! Adını yazıp odaya katılabilirsin.</span>
+          </div>
+
+          <div class="form-group">
+            <label for="join-name">Görünen Adın</label>
+            <input id="join-name" type="text" placeholder="Örn. Jake" maxlength="24" required autocomplete="nickname" />
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label for="join-room-code">Oda Kodu</label>
+              <input id="join-room-code" type="text" class="mono-input" placeholder="Örn. K7M-4PX" maxlength="12" required />
+            </div>
+            <div class="form-group">
+              <label for="join-password">Oda Şifresi <span class="optional-tag">(Varsa)</span></label>
+              <input id="join-password" type="password" placeholder="Oda şifresi" maxlength="32" />
+            </div>
+          </div>
+
+          <button id="btn-join-submit" type="submit" class="btn btn-primary btn-full">
+            <i data-lucide="arrow-right"></i>
+            <span>Odaya Katıl</span>
+          </button>
+        </form>
+
+        <div id="lobby-error" class="form-error hidden" role="alert"></div>
+      </section>
+
+      <footer class="lobby-features">
+        <div class="feature-pill"><i data-lucide="lock"></i> Şifreli Özel Odalar</div>
+        <div class="feature-pill"><i data-lucide="pencil"></i> Canlı Çizim</div>
+        <div class="feature-pill"><i data-lucide="flame"></i> Emoji Tepkileri</div>
+        <div class="feature-pill"><i data-lucide="smartphone"></i> Mobil Uyumlu</div>
+      </footer>
+    </div>
+  </main>
+
+  <!-- ROOM VIEW -->
+  <div id="room-view" class="room-view hidden">
+    <!-- Top Header -->
+    <header class="room-header">
+      <div class="room-header-left">
+        <div class="brand-mini">
+          <i data-lucide="monitor-play"></i>
+          <span>PeekRoom</span>
+        </div>
+        <div class="room-code-pill">
+          <span class="status-dot online" id="connection-dot" title="Bağlı"></span>
+          <span id="room-code-display" class="mono-text">---</span>
+          <span id="room-lock-badge" class="lock-badge hidden" title="Şifre korumalı oda">
+            <i data-lucide="lock"></i>
+          </span>
+          <span id="room-closed-badge" class="closed-badge hidden" title="Oda yeni girişlere kilitli">
+            <i data-lucide="shield-ban"></i>
+          </span>
+        </div>
+        <button id="btn-copy-link" class="btn btn-secondary btn-sm" type="button" title="Davet Linkini Kopyala">
+          <i data-lucide="link"></i>
+          <span>Davet Linkini Kopyala</span>
+        </button>
+      </div>
+
+      <div class="room-header-right">
+        <span id="ptt-badge" class="ptt-badge hidden">
+          <i data-lucide="mic"></i> Bas-Konuş
+        </span>
+        <button id="btn-sound-toggle" class="btn btn-ghost btn-sm" type="button" title="Bildirim Sesi Açık/Kapalı">
+          <i data-lucide="bell"></i>
+        </button>
+        <button id="btn-toggle-sidebar" class="btn btn-ghost btn-sm" type="button" title="Sohbet ve Katılımcılar">
+          <i data-lucide="panel-right"></i>
+          <span id="participant-count-badge" class="count-pill">1</span>
+          <span id="unread-badge" class="unread-dot hidden"></span>
+        </button>
+        <button id="btn-leave-room" class="btn btn-danger btn-sm" type="button" title="Odadan Ayrıl">
+          <i data-lucide="phone-off"></i>
+          <span>Ayrıl</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Content Area -->
+    <div class="room-body">
+      <!-- Stage Area -->
+      <section class="stage-area">
+        <div class="stage-canvas" id="stage-canvas">
+          <!-- Empty State -->
+          <div id="stage-empty" class="stage-empty">
+            <div class="empty-illustration">
+              <i data-lucide="airplay"></i>
+            </div>
+            <h2>Henüz kimse ekran paylaşmıyor</h2>
+            <p>Aşağıdaki <strong>Ekran Paylaş</strong> butonuna tıklayarak ekranını, bir pencereyi veya tarayıcı sekmesini odadaki herkesle paylaşabilirsin.</p>
+            <div class="empty-actions">
+              <button id="btn-empty-share" class="btn btn-primary" type="button">
+                <i data-lucide="monitor-up"></i>
+                <span>Ekranını Paylaş</span>
+              </button>
+              <button id="btn-empty-copy" class="btn btn-secondary" type="button">
+                <i data-lucide="copy"></i>
+                <span>Davet Linkini Kopyala</span>
+              </button>
+            </div>
+            <p class="shortcut-hint">Kısayollar: <kbd>M</kbd> Mikrofon • <kbd>V</kbd> / <kbd>Space</kbd> Bas-Konuş • <kbd>F</kbd> Tam Ekran</p>
+          </div>
+
+          <!-- Active Video Stage -->
+          <div id="stage-video-wrapper" class="stage-video-wrapper hidden">
+            <video id="screen-video" autoplay playsinline></video>
+            <canvas id="annotation-canvas" class="annotation-canvas"></canvas>
+
+            <!-- Floating Emoji Reactions Layer (visible in Fullscreen too!) -->
+            <div id="reactions-layer" class="reactions-layer" aria-hidden="true"></div>
+
+            <!-- Top Video Overlay -->
+            <div class="video-overlay-top">
+              <div class="video-overlay-left">
+                <div class="presenter-pill">
+                  <span class="live-badge">CANLI</span>
+                  <span id="presenter-name">Sunucu</span>
+                  <span id="stream-meta" class="stream-meta"></span>
+                </div>
+                <!-- Live Ping / FPS Connection Indicator -->
+                <div id="net-stats-pill" class="net-stats-pill hidden" title="Canlı Bağlantı Kalitesi (FPS / Ping)">
+                  <span id="net-stats-dot" class="net-dot good"></span>
+                  <span id="net-stats-text">-- FPS • -- ms</span>
+                </div>
+              </div>
+
+              <div class="video-actions">
+                <div class="volume-control" id="stream-volume-wrap" title="Yayın Sesi">
+                  <button id="btn-mute-stream" class="icon-btn-glass" type="button">
+                    <i data-lucide="volume-2"></i>
+                  </button>
+                  <input id="stream-volume" type="range" min="0" max="1" step="0.05" value="1" />
+                </div>
+                <button id="btn-pip" class="icon-btn-glass" type="button" title="Resim İçinde Resim">
+                  <i data-lucide="picture-in-picture-2"></i>
+                </button>
+                <button id="btn-fullscreen" class="icon-btn-glass" type="button" title="Tam Ekran (F)">
+                  <i data-lucide="maximize"></i>
+                </button>
+              </div>
+            </div>
+
+            <!-- Quick Floating Reaction Bar (Bottom-Right, works in Fullscreen!) -->
+            <div id="reaction-bar" class="reaction-bar" aria-label="Hızlı Emoji Tepkileri">
+              <button type="button" class="react-btn" data-emoji="😂" title="Kahkaha">😂</button>
+              <button type="button" class="react-btn" data-emoji="🔥" title="Ateş">🔥</button>
+              <button type="button" class="react-btn" data-emoji="❤️" title="Kalp">❤️</button>
+              <button type="button" class="react-btn" data-emoji="😱" title="Şok">😱</button>
+              <button type="button" class="react-btn" data-emoji="👏" title="Alkış">👏</button>
+            </div>
+
+            <!-- Floating Annotation Toolbar -->
+            <div id="draw-toolbar" class="draw-toolbar hidden">
+              <button id="tool-pen" class="draw-tool-btn active" type="button" title="Kalem">
+                <i data-lucide="pencil"></i>
+              </button>
+              <button id="tool-laser" class="draw-tool-btn" type="button" title="Lazer İşaretçi">
+                <i data-lucide="sparkles"></i>
+              </button>
+              <div class="draw-sep"></div>
+              <div class="color-swatches" id="color-swatches">
+                <button type="button" class="swatch active" data-color="#ef4444" style="background:#ef4444" title="Kırmızı"></button>
+                <button type="button" class="swatch" data-color="#facc15" style="background:#facc15" title="Sarı"></button>
+                <button type="button" class="swatch" data-color="#22c55e" style="background:#22c55e" title="Yeşil"></button>
+                <button type="button" class="swatch" data-color="#38bdf8" style="background:#38bdf8" title="Mavi"></button>
+                <button type="button" class="swatch" data-color="#ffffff" style="background:#ffffff" title="Beyaz"></button>
+              </div>
+              <div class="draw-sep"></div>
+              <button id="btn-clear-draw" class="draw-tool-btn danger" type="button" title="Tüm Çizimleri Temizle">
+                <i data-lucide="trash-2"></i>
+              </button>
+            </div>
+
+            <!-- Bottom-Left Cinema Chat Popups + Fullscreen Quick Chat Input -->
+            <div id="cinema-chat-popups" class="cinema-chat-popups" aria-live="polite"></div>
+
+            <form id="fs-chat-form" class="fs-chat-form" autocomplete="off">
+              <input id="fs-chat-input" type="text" placeholder="Tam ekranda mesaj yaz..." maxlength="500" />
+              <button type="submit" class="fs-chat-send" title="Gönder">
+                <i data-lucide="send"></i>
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <!-- Bottom Control Dock -->
+        <div class="control-dock">
+          <div class="dock-group">
+            <button id="btn-mic" class="dock-btn" type="button" title="Mikrofonu Aç/Kapat (M) • Bas-Konuş: V / Space">
+              <i data-lucide="mic-off"></i>
+              <span>Mikrofon</span>
+            </button>
+
+            <button id="btn-share-screen" class="dock-btn dock-btn-accent" type="button">
+              <i data-lucide="monitor-up"></i>
+              <span>Ekran Paylaş</span>
+            </button>
+
+            <button id="btn-draw-toggle" class="dock-btn" type="button" title="Ekran Üzerine Çizim Yap">
+              <i data-lucide="pencil"></i>
+              <span>Çizim</span>
+            </button>
+          </div>
+
+          <div class="dock-divider"></div>
+
+          <div class="dock-group quality-controls">
+            <label class="quality-select-wrap" title="Ekran Paylaşım Kalitesi">
+              <i data-lucide="sliders-horizontal"></i>
+              <select id="quality-select">
+                <option value="720p30">720p • 30 FPS</option>
+                <option value="720p60">720p • 60 FPS</option>
+                <option value="1080p30" selected>1080p • 30 FPS</option>
+                <option value="1080p60">1080p • 60 FPS</option>
+              </select>
+            </label>
+
+            <label class="checkbox-pill" title="Paylaşılan sekme veya sistem sesini dahil et">
+              <input id="system-audio-toggle" type="checkbox" checked />
+              <span>Sistem Sesi</span>
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Chat & Participants -->
+      <aside id="room-sidebar" class="room-sidebar">
+        <div class="sidebar-tabs">
+          <button id="sidebar-tab-chat" class="sidebar-tab active" type="button">
+            <i data-lucide="message-square"></i>
+            <span>Sohbet</span>
+            <span id="chat-tab-badge" class="tab-badge hidden">0</span>
+          </button>
+          <button id="sidebar-tab-people" class="sidebar-tab" type="button">
+            <i data-lucide="users"></i>
+            <span>Katılımcılar</span>
+            <span id="people-tab-count" class="tab-count">1</span>
+          </button>
+        </div>
+
+        <!-- Chat Panel -->
+        <div id="panel-chat" class="sidebar-panel">
+          <div id="chat-messages" class="chat-messages"></div>
+
+          <!-- Reply Preview Bar -->
+          <div id="reply-preview" class="reply-preview hidden">
+            <div class="reply-preview-body">
+              <span id="reply-preview-author" class="reply-preview-author"></span>
+              <span id="reply-preview-text" class="reply-preview-text"></span>
+            </div>
+            <button id="btn-cancel-reply" type="button" class="icon-btn-mini" title="Yanıtı iptal et">
+              <i data-lucide="x"></i>
+            </button>
+          </div>
+
+          <!-- Chat Emoji Picker Popover -->
+          <div id="emoji-picker" class="emoji-picker hidden" role="dialog" aria-label="Emoji Seçici">
+            <button type="button" class="emoji-opt">😂</button>
+            <button type="button" class="emoji-opt">❤️</button>
+            <button type="button" class="emoji-opt">🔥</button>
+            <button type="button" class="emoji-opt">😱</button>
+            <button type="button" class="emoji-opt">👏</button>
+            <button type="button" class="emoji-opt">😍</button>
+            <button type="button" class="emoji-opt">😎</button>
+            <button type="button" class="emoji-opt">🤔</button>
+            <button type="button" class="emoji-opt">👍</button>
+            <button type="button" class="emoji-opt">🎉</button>
+            <button type="button" class="emoji-opt">😭</button>
+            <button type="button" class="emoji-opt">👀</button>
+            <button type="button" class="emoji-opt">💀</button>
+            <button type="button" class="emoji-opt">🍿</button>
+            <button type="button" class="emoji-opt">🎬</button>
+            <button type="button" class="emoji-opt">🎧</button>
+          </div>
+
+          <form id="chat-form" class="chat-input-bar">
+            <button id="btn-emoji-toggle" type="button" class="btn-emoji" title="Emoji Ekle">
+              <i data-lucide="smile"></i>
+            </button>
+            <input id="chat-input" type="text" placeholder="Bir mesaj yaz..." maxlength="500" autocomplete="off" />
+            <button type="submit" class="btn-send" title="Gönder">
+              <i data-lucide="send"></i>
+            </button>
+          </form>
+        </div>
+
+        <!-- Participants & Host Moderation Panel -->
+        <div id="panel-people" class="sidebar-panel hidden">
+          <div id="host-controls" class="host-controls hidden">
+            <div class="host-controls-title">
+              <i data-lucide="shield"></i>
+              <span>Oda Sahibi Yetkileri</span>
+            </div>
+            <label class="host-toggle-row">
+              <span>Odayı kilitle (yeni girişleri engelle)</span>
+              <input id="opt-lock-room" type="checkbox" />
+            </label>
+            <label class="host-toggle-row">
+              <span>Sadece oda sahibi ekran paylaşsın</span>
+              <input id="opt-host-only-share" type="checkbox" />
+            </label>
+            <label class="host-toggle-row">
+              <span>Katılımcılar ekrana çizim yapabilsin</span>
+              <input id="opt-allow-guest-draw" type="checkbox" checked />
+            </label>
+          </div>
+
+          <div id="participants-list" class="participants-list"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Hidden Audio Container for Remote Microphones -->
+  <div id="remote-audios" class="hidden" aria-hidden="true"></div>
+</body>
+</html>
