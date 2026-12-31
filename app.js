@@ -920,15 +920,14 @@
       }
 
       const { Room, RoomEvent, Track, AudioPresets } = window.LivekitClient;
-      const micAudioPreset = (AudioPresets && AudioPresets.musicHighQuality) || { maxBitrate: 64_000 };
+      const micAudioPreset = (AudioPresets && AudioPresets.music) || { maxBitrate: 48_000 };
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
         audioCaptureDefaults: {
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: 48000
+          autoGainControl: true
         },
         publishDefaults: {
           audioPreset: micAudioPreset,
@@ -978,11 +977,13 @@
           }
           const audioEl = track.attach();
           audioEl.playsInline = true;
-          audioEl.volume = parseFloat(el.streamVolume.value);
-          audioEl.muted = el.screenVideo.muted;
+          const vol = parseFloat(el.streamVolume.value);
+          audioEl.volume = Number.isFinite(vol) ? vol : 1;
+          audioEl.muted = vol === 0;
           el.remoteAudios.appendChild(audioEl);
           state.lkScreenAudioEl = audioEl;
           audioEl.play().catch(() => {});
+          if (state.lkRoom) state.lkRoom.startAudio().catch(() => {});
         } else if (publication.source === Track.Source.Microphone && track.kind === Track.Kind.Audio) {
           attachRemoteMicAudio(participant.identity, new MediaStream([track.mediaStreamTrack]));
           syncLiveKitParticipants();
@@ -1115,6 +1116,18 @@
       });
 
       await room.connect(tokenData.url, tokenData.token);
+      room.startAudio().catch(() => {});
+
+      room.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+        if (!room.canPlaybackAudio) {
+          showToast('Sesi açmak için ekrana bir kez dokun', 'info');
+          const unlock = () => {
+            room.startAudio().catch(() => {});
+            document.removeEventListener('pointerdown', unlock);
+          };
+          document.addEventListener('pointerdown', unlock, { once: true });
+        }
+      });
 
       // Block joining nonexistent / empty rooms and clear stale invite link
       if (!isHost && room.remoteParticipants.size === 0) {
@@ -1936,12 +1949,12 @@
     const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p30'];
     const includeAudio = el.systemAudioToggle.checked;
 
-    // LiveKit SFU single-encode H.264 high-FPS screen share + 128kbps Stereo Opus audio
+    // LiveKit SFU single-encode H.264 high-FPS screen share + clean high-bitrate Opus audio
     if (state.lkRoom) {
       try {
         const { Track, AudioPresets } = window.LivekitClient;
         const screenAudioPreset =
-          (AudioPresets && AudioPresets.musicHighQualityStereo) || { maxBitrate: 128_000 };
+          (AudioPresets && AudioPresets.musicHighQuality) || { maxBitrate: 96_000 };
         await state.lkRoom.localParticipant.setScreenShareEnabled(
           true,
           {
@@ -1949,10 +1962,7 @@
               ? {
                   autoGainControl: false,
                   echoCancellation: false,
-                  noiseSuppression: false,
-                  channelCount: 2,
-                  sampleRate: 48000,
-                  sampleSize: 16
+                  noiseSuppression: false
                 }
               : false,
             systemAudio: includeAudio ? 'include' : 'exclude',
@@ -1964,8 +1974,7 @@
             simulcast: false,
             audioPreset: screenAudioPreset,
             dtx: false,
-            red: false,
-            forceStereo: true,
+            red: true,
             screenShareEncoding: {
               maxBitrate: preset.bitrate,
               maxFramerate: preset.frameRate
@@ -2173,15 +2182,14 @@
     if (state.lkRoom) {
       try {
         const { AudioPresets } = window.LivekitClient;
-        const micAudioPreset = (AudioPresets && AudioPresets.musicHighQuality) || { maxBitrate: 64_000 };
+        const micAudioPreset = (AudioPresets && AudioPresets.music) || { maxBitrate: 48_000 };
         await state.lkRoom.localParticipant.setMicrophoneEnabled(
           enabled,
           enabled
             ? {
                 echoCancellation: true,
                 noiseSuppression: true,
-                autoGainControl: true,
-                sampleRate: 48000
+                autoGainControl: true
               }
             : undefined,
           enabled
@@ -2288,7 +2296,15 @@
     el.screenVideo.srcObject = stream;
     el.screenVideo.muted = isLocalPreview;
     el.streamVolumeWrap.classList.toggle('hidden', isLocalPreview);
-    if (!isLocalPreview) el.screenVideo.volume = parseFloat(el.streamVolume.value);
+    if (!isLocalPreview) {
+      const vol = parseFloat(el.streamVolume.value);
+      el.screenVideo.volume = Number.isFinite(vol) ? vol : 1;
+      if (state.lkScreenAudioEl) {
+        state.lkScreenAudioEl.volume = Number.isFinite(vol) ? vol : 1;
+        state.lkScreenAudioEl.muted = vol === 0;
+        state.lkScreenAudioEl.play().catch(() => {});
+      }
+    }
 
     el.presenterName.textContent = presenterName;
     el.streamMeta.textContent = metaLabel ? `• ${metaLabel}` : '';
