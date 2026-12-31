@@ -1,6 +1,11 @@
 (() => {
   'use strict';
 
+  // ==================== SFU (LIVEKIT) CONFIGURATION ====================
+  // Cloudflare Worker'ı yayınladıktan sonra linkini buraya yaz (örn: 'https://peekroom-token.kullanici.workers.dev')
+  // Boş bırakılırsa otomatik olarak P2P (PeerJS) yedek modunda çalışır.
+  const LIVEKIT_TOKEN_ENDPOINT = '';
+
   const PEER_PREFIX = 'peekroom-v1-';
   const ICE_SERVERS = [
     { urls: 'stun:stun.l.google.com:19302' },
@@ -10,12 +15,16 @@
   ];
 
   const QUALITY_PRESETS = {
-    '480p30': { width: 854, height: 480, frameRate: 30, label: '480p 30FPS' },
-    '720p30': { width: 1280, height: 720, frameRate: 30, label: '720p 30FPS' },
-    '720p60': { width: 1280, height: 720, frameRate: 60, label: '720p 60FPS' },
-    '1080p30': { width: 1920, height: 1080, frameRate: 30, label: '1080p 30FPS' },
-    '1080p60': { width: 1920, height: 1080, frameRate: 60, label: '1080p 60FPS' }
+    '480p30': { width: 854, height: 480, frameRate: 30, bitrate: 1_500_000, label: '480p 30FPS' },
+    '720p30': { width: 1280, height: 720, frameRate: 30, bitrate: 2_800_000, label: '720p 30FPS' },
+    '720p60': { width: 1280, height: 720, frameRate: 60, bitrate: 4_500_000, label: '720p 60FPS' },
+    '1080p30': { width: 1920, height: 1080, frameRate: 30, bitrate: 4_500_000, label: '1080p 30FPS' },
+    '1080p60': { width: 1920, height: 1080, frameRate: 60, bitrate: 6_500_000, label: '1080p 60FPS' }
   };
+
+  function isSfuMode() {
+    return Boolean(LIVEKIT_TOKEN_ENDPOINT && window.LivekitClient);
+  }
 
   const AVATAR_COLORS = ['#6366f1', '#10b981', '#f59e0b', '#ec4899', '#06b6d4', '#8b5cf6', '#f97316'];
 
@@ -31,6 +40,9 @@
 
   // ==================== STATE ====================
   const state = {
+    lkRoom: null,
+    lkScreenTrack: null,
+    lkScreenAudioEl: null,
     peer: null,
     myPeerId: null,
     clientId: getDeviceClientId(),
@@ -467,6 +479,34 @@
     el.netStatsPill.classList.remove('hidden');
 
     const poll = async () => {
+      // LiveKit SFU Stats Mode
+      if (state.lkRoom && state.lkScreenTrack) {
+        try {
+          const stats = await state.lkScreenTrack.getRTCStatsReport();
+          let fps = null;
+          let rttMs = null;
+          if (stats) {
+            stats.forEach((r) => {
+              if ((r.type === 'inbound-rtp' || r.type === 'outbound-rtp') && r.kind === 'video') {
+                if (r.framesPerSecond != null) fps = Math.round(r.framesPerSecond);
+              }
+              if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) {
+                if (r.currentRoundTripTime != null) rttMs = Math.round(r.currentRoundTripTime * 1000);
+              }
+            });
+          }
+          const fpsText = fps != null ? `${fps} FPS` : '-- FPS';
+          const rttText = rttMs != null ? `${rttMs} ms` : 'SFU';
+          el.netStatsText.textContent = `${fpsText} • ${rttText}`;
+
+          let quality = 'good';
+          if ((rttMs != null && rttMs >= 180) || (fps != null && fps < 12)) quality = 'bad';
+          else if ((rttMs != null && rttMs >= 80) || (fps != null && fps < 22)) quality = 'warn';
+          el.netStatsDot.className = `net-dot ${quality}`;
+        } catch {}
+        return;
+      }
+
       let pc = null;
       let isReceiver = false;
 
@@ -804,10 +844,286 @@
   }
 
   function sendControlMessage(payload) {
+    if (state.lkRoom) {
+      sendSfuData(payload);
+      return;
+    }
     if (state.isHost) {
       broadcastFromHost(payload);
     } else if (state.hostConnection && state.hostConnection.open) {
       state.hostConnection.send(payload);
+    }
+  }
+
+  // ==================== LIVEKIT SFU ENGINE ====================
+  async function sha256Short(text) {
+    if (!text) return '';
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(buf)).slice(0, 8).map((b) => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  function sendSfuData(payload, destinationIdentities) {
+    if (!state.lkRoom || !state.lkRoom.localParticipant) return;
+    try {
+      const bytes = new TextEncoder().encode(JSON.stringify(payload));
+      const opts = { reliable: true };
+      if (Array.isArray(destinationIdentities) && destinationIdentities.length > 0) {
+        opts.destinationIdentities = destinationIdentities;
+      }
+      state.lkRoom.localParticipant.publishData(bytes, opts);
+    } catch {}
+  }
+
+  function parseLkMeta(p) {
+    try { return JSON.parse(p.metadata || '{}'); } catch { return {}; }
+  }
+
+  function syncLiveKitParticipants() {
+    if (!state.lkRoom) return;
+    const { Track } = window.LivekitClient;
+    state.participants.clear();
+
+    const addP = (p) => {
+      const meta = parseLkMeta(p);
+      const isHost = Boolean(meta.isHost);
+      const isSharing = Boolean(p.getTrackPublication(Track.Source.ScreenShare)?.track || p.isScreenShareEnabled);
+      state.participants.set(p.identity, {
+        id: p.identity,
+        clientId: p.identity,
+        name: p.name || 'Katılımcı',
+        isHost,
+        micOn: Boolean(p.isMicrophoneEnabled),
+        isSharing,
+        color: pickColor((p.name || 'K') + p.identity)
+      });
+    };
+
+    addP(state.lkRoom.localParticipant);
+    for (const p of state.lkRoom.remoteParticipants.values()) addP(p);
+    renderParticipants();
+  }
+
+  async function connectLiveKitRoom(name, roomCode, password, isHost) {
+    setLobbyLoading(true);
+    showLobbyError('');
+    state.manualLeave = false;
+
+    try {
+      const resp = await fetch(LIVEKIT_TOKEN_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomCode, name, clientId: state.clientId, isHost })
+      });
+      const tokenData = await resp.json();
+      if (!resp.ok || !tokenData.token || !tokenData.url) {
+        throw new Error(tokenData.error || 'SFU bağlantı bileti alınamadı.');
+      }
+
+      const { Room, RoomEvent, Track } = window.LivekitClient;
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true
+      });
+
+      state.lkRoom = room;
+      state.myPeerId = tokenData.identity || state.clientId;
+      state.myName = name;
+      state.isHost = isHost;
+      state.roomCode = roomCode;
+      state.roomPassword = password;
+      state.hasPassword = Boolean(password);
+      state.roomSettings = { locked: false, hostOnlyShare: false, allowGuestDraw: true };
+      const passHash = await sha256Short(password);
+
+      room.on(RoomEvent.ParticipantConnected, (p) => {
+        syncLiveKitParticipants();
+        addSystemMessage(`${p.name || 'Katılımcı'} odaya katıldı.`);
+        showToast(`${p.name || 'Katılımcı'} odaya katıldı`, 'info');
+        playNotificationSound('join');
+      });
+
+      room.on(RoomEvent.ParticipantDisconnected, (p) => {
+        removeRemoteMicAudio(p.identity);
+        syncLiveKitParticipants();
+        addSystemMessage(`${p.name || 'Katılımcı'} odadan ayrıldı.`);
+      });
+
+      room.on(RoomEvent.TrackMuted, () => syncLiveKitParticipants());
+      room.on(RoomEvent.TrackUnmuted, () => syncLiveKitParticipants());
+      room.on(RoomEvent.LocalTrackPublished, () => syncLiveKitParticipants());
+      room.on(RoomEvent.LocalTrackUnpublished, () => syncLiveKitParticipants());
+
+      room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        if (publication.source === Track.Source.ScreenShare && track.kind === Track.Kind.Video) {
+          state.lkScreenTrack = track;
+          state.activeSharerId = participant.identity;
+          showStageVideo(new MediaStream([track.mediaStreamTrack]), participant.name || 'Katılımcı', 'SFU • H.264', false);
+          syncLiveKitParticipants();
+        } else if (publication.source === Track.Source.ScreenShareAudio && track.kind === Track.Kind.Audio) {
+          if (state.lkScreenAudioEl) {
+            state.lkScreenAudioEl.remove();
+            state.lkScreenAudioEl = null;
+          }
+          const audioEl = track.attach();
+          audioEl.volume = parseFloat(el.streamVolume.value);
+          el.remoteAudios.appendChild(audioEl);
+          state.lkScreenAudioEl = audioEl;
+        } else if (publication.source === Track.Source.Microphone && track.kind === Track.Kind.Audio) {
+          attachRemoteMicAudio(participant.identity, new MediaStream([track.mediaStreamTrack]));
+          syncLiveKitParticipants();
+        }
+      });
+
+      room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+        if (publication.source === Track.Source.ScreenShare) {
+          if (state.activeSharerId === participant.identity) {
+            state.lkScreenTrack = null;
+            state.activeSharerId = null;
+            clearStageVideo();
+          }
+          syncLiveKitParticipants();
+        } else if (publication.source === Track.Source.ScreenShareAudio) {
+          if (state.lkScreenAudioEl) {
+            state.lkScreenAudioEl.remove();
+            state.lkScreenAudioEl = null;
+          }
+        } else if (publication.source === Track.Source.Microphone) {
+          removeRemoteMicAudio(participant.identity);
+          syncLiveKitParticipants();
+        }
+      });
+
+      room.on(RoomEvent.Reconnecting, () => {
+        el.connectionDot.classList.remove('online');
+        showToast('SFU bağlantısı yenileniyor...', 'info');
+      });
+
+      room.on(RoomEvent.Reconnected, () => {
+        el.connectionDot.classList.add('online');
+        showToast('Odaya yeniden bağlanıldı!', 'success');
+        syncLiveKitParticipants();
+      });
+
+      room.on(RoomEvent.Disconnected, () => {
+        if (!state.manualLeave && state.lkRoom === room) {
+          leaveRoom('Oda bağlantısı sonlandı.', true);
+        }
+      });
+
+      room.on(RoomEvent.DataReceived, (payload, participant) => {
+        let data;
+        try { data = JSON.parse(new TextDecoder().decode(payload)); } catch { return; }
+        if (!data || typeof data !== 'object') return;
+        const senderId = participant ? participant.identity : null;
+
+        switch (data.type) {
+          case 'sfu_hello': {
+            if (!state.isHost || !senderId) return;
+            if (state.roomSettings.locked) {
+              sendSfuData({ type: 'sfu_rejected', message: 'Oda sahibi bu odayı yeni girişlere kilitledi.' }, [senderId]);
+              return;
+            }
+            if (state.hasPassword && data.passHash !== passHash) {
+              sendSfuData({ type: 'sfu_rejected', message: 'Oda şifresi hatalı!' }, [senderId]);
+              return;
+            }
+            sendSfuData({
+              type: 'sfu_welcome',
+              hasPassword: state.hasPassword,
+              roomSettings: state.roomSettings,
+              chatHistory: state.chatHistory.slice(-60),
+              penSegments: state.penSegments.slice(-800)
+            }, [senderId]);
+            break;
+          }
+          case 'sfu_rejected': {
+            leaveRoom(data.message || 'Odaya giriş reddedildi.', true);
+            showLobbyError(data.message || 'Odaya giriş reddedildi.');
+            break;
+          }
+          case 'sfu_welcome': {
+            state.hasPassword = Boolean(data.hasPassword);
+            el.roomLockBadge.classList.toggle('hidden', !state.hasPassword);
+            if (data.roomSettings) {
+              state.roomSettings = data.roomSettings;
+              applyRoomSettingsUI();
+            }
+            if (Array.isArray(data.penSegments)) {
+              state.penSegments = data.penSegments;
+              state.canvasDirty = true;
+            }
+            if (Array.isArray(data.chatHistory) && state.chatHistory.length === 0) {
+              for (const msg of data.chatHistory) {
+                state.chatHistory.push(msg);
+                renderChatMessage(msg, true);
+              }
+            }
+            break;
+          }
+          case 'chat': {
+            if (!data.msg) return;
+            state.chatHistory.push(data.msg);
+            renderChatMessage(data.msg);
+            showCinemaChatPopup(data.msg);
+            if (data.msg.senderId !== state.myPeerId) playNotificationSound('message');
+            break;
+          }
+          case 'reaction': {
+            if (data.emoji) spawnFloatingReaction(data.emoji, data.senderName || 'Katılımcı');
+            break;
+          }
+          case 'draw_segment': {
+            if (data.seg) addAnnotationSegment(data.seg);
+            break;
+          }
+          case 'draw_clear': {
+            clearAnnotations(false);
+            break;
+          }
+          case 'room_settings': {
+            if (data.roomSettings) {
+              state.roomSettings = data.roomSettings;
+              applyRoomSettingsUI();
+            }
+            break;
+          }
+          case 'force_mute': {
+            setMicrophoneEnabled(false, false);
+            showToast('Oda sahibi mikrofonunuzu kapattı.', 'info');
+            break;
+          }
+          case 'kicked': {
+            leaveRoom(data.message || 'Oda sahibi tarafından odadan çıkarıldınız.', true);
+            break;
+          }
+        }
+      });
+
+      await room.connect(tokenData.url, tokenData.token);
+
+      sessionStorage.setItem('peekroom_active_session', JSON.stringify({
+        name, roomCode, password
+      }));
+
+      syncLiveKitParticipants();
+      enterRoomUI();
+      el.connectionDot.classList.add('online');
+
+      if (isHost) {
+        addSystemMessage(`"${roomCode}" SFU odası oluşturuldu (Yüksek FPS modu).`);
+        showToast('Yüksek FPS SFU odası hazır!', 'success');
+      } else {
+        sendSfuData({ type: 'sfu_hello', passHash });
+        addSystemMessage(`"${roomCode}" SFU odasına katıldın.`);
+        showToast('Odaya bağlandın!', 'success');
+      }
+    } catch (err) {
+      if (state.lkRoom) {
+        try { state.lkRoom.disconnect(); } catch {}
+        state.lkRoom = null;
+      }
+      showLobbyError(err.message || 'SFU bağlantısı kurulamadı.');
+      setLobbyLoading(false);
     }
   }
 
@@ -880,6 +1196,15 @@
     for (const conn of state.guestConnections.values()) conn.close();
     state.guestConnections.clear();
 
+    if (state.lkScreenAudioEl) {
+      state.lkScreenAudioEl.remove();
+      state.lkScreenAudioEl = null;
+    }
+    state.lkScreenTrack = null;
+    if (state.lkRoom) {
+      try { state.lkRoom.disconnect(); } catch {}
+      state.lkRoom = null;
+    }
     if (state.peer) {
       state.peer.destroy();
       state.peer = null;
@@ -910,6 +1235,9 @@
 
   // ==================== HOST FLOW ====================
   async function startHostRoom(name, roomCode, password) {
+    if (isSfuMode()) {
+      return connectLiveKitRoom(name, roomCode, password, true);
+    }
     setLobbyLoading(true);
     showLobbyError('');
 
@@ -1176,9 +1504,15 @@
 
   function hostKickGuest(peerId) {
     if (!state.isHost) return;
-    const conn = state.guestConnections.get(peerId);
     const p = state.participants.get(peerId);
-    if (!conn || !p) return;
+    if (!p) return;
+    if (state.lkRoom) {
+      sendSfuData({ type: 'kicked', message: 'Oda sahibi tarafından odadan çıkarıldınız.' }, [peerId]);
+      showToast(`${p.name} odadan çıkarıldı.`, 'info');
+      return;
+    }
+    const conn = state.guestConnections.get(peerId);
+    if (!conn) return;
     conn.send({ type: 'kicked', message: 'Oda sahibi tarafından odadan çıkarıldınız.' });
     setTimeout(() => {
       conn.close();
@@ -1189,9 +1523,15 @@
 
   function hostMuteGuest(peerId) {
     if (!state.isHost) return;
-    const conn = state.guestConnections.get(peerId);
     const p = state.participants.get(peerId);
-    if (!conn || !p) return;
+    if (!p) return;
+    if (state.lkRoom) {
+      sendSfuData({ type: 'force_mute' }, [peerId]);
+      showToast(`${p.name} susturuldu.`, 'info');
+      return;
+    }
+    const conn = state.guestConnections.get(peerId);
+    if (!conn) return;
     conn.send({ type: 'force_mute' });
     showToast(`${p.name} susturuldu.`, 'info');
   }
@@ -1204,7 +1544,7 @@
       allowGuestDraw: el.optAllowGuestDraw.checked
     };
     applyRoomSettingsUI();
-    broadcastFromHost({ type: 'room_settings', roomSettings: state.roomSettings });
+    sendControlMessage({ type: 'room_settings', roomSettings: state.roomSettings });
   }
 
   function handleGuestDisconnected(peerId) {
@@ -1236,6 +1576,9 @@
 
   // ==================== GUEST FLOW & AUTO-RECONNECT ====================
   async function joinGuestRoom(name, roomCode, password, isReconnect = false) {
+    if (isSfuMode()) {
+      return connectLiveKitRoom(name, roomCode, password, false);
+    }
     if (!isReconnect) {
       setLobbyLoading(true);
       showLobbyError('');
@@ -1550,8 +1893,50 @@
     }
 
     const presetKey = el.qualitySelect.value;
-    const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['1080p30'];
+    const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p30'];
     const includeAudio = el.systemAudioToggle.checked;
+
+    // LiveKit SFU single-encode H.264 high-FPS screen share
+    if (state.lkRoom) {
+      try {
+        const { Track } = window.LivekitClient;
+        await state.lkRoom.localParticipant.setScreenShareEnabled(
+          true,
+          {
+            audio: includeAudio,
+            resolution: { width: preset.width, height: preset.height, frameRate: preset.frameRate },
+            contentHint: 'motion'
+          },
+          {
+            videoCodec: 'h264',
+            simulcast: false,
+            screenShareEncoding: {
+              maxBitrate: preset.bitrate,
+              maxFramerate: preset.frameRate
+            }
+          }
+        );
+
+        const pub = state.lkRoom.localParticipant.getTrackPublication(Track.Source.ScreenShare);
+        if (pub && pub.videoTrack) {
+          state.lkScreenTrack = pub.videoTrack;
+          state.localScreenStream = new MediaStream([pub.videoTrack.mediaStreamTrack]);
+          state.activeSharerId = state.myPeerId;
+          state.activeShareMeta = `${preset.label} • SFU`;
+          pub.videoTrack.mediaStreamTrack.onended = () => stopScreenShare(true);
+          showStageVideo(state.localScreenStream, `${state.myName} (Sen)`, state.activeShareMeta, true);
+        }
+        updateControlButtons();
+        syncLiveKitParticipants();
+        addSystemMessage('Ekran paylaşımını başlattın (SFU).');
+        showToast(`Yüksek FPS paylaşım başladı (${preset.label})`, 'success');
+      } catch (err) {
+        if (err.name !== 'NotAllowedError') {
+          showToast('Ekran paylaşımı başlatılamadı: ' + err.message, 'error');
+        }
+      }
+      return;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -1641,6 +2026,21 @@
   }
 
   function stopScreenShare(notify = true) {
+    if (state.lkRoom) {
+      if (!state.localScreenStream) return;
+      state.lkRoom.localParticipant.setScreenShareEnabled(false).catch(() => {});
+      state.lkScreenTrack = null;
+      state.localScreenStream = null;
+      if (state.activeSharerId === state.myPeerId) {
+        state.activeSharerId = null;
+        state.activeShareMeta = '';
+        clearStageVideo();
+      }
+      updateControlButtons();
+      syncLiveKitParticipants();
+      if (notify) addSystemMessage('Ekran paylaşımını durdurdun.');
+      return;
+    }
     if (!state.localScreenStream) return;
 
     state.localScreenStream.getTracks().forEach((t) => {
@@ -1693,6 +2093,19 @@
   }
 
   async function setMicrophoneEnabled(enabled, announce = true) {
+    if (state.lkRoom) {
+      try {
+        await state.lkRoom.localParticipant.setMicrophoneEnabled(enabled);
+        state.micEnabled = enabled;
+        updateControlButtons();
+        syncLiveKitParticipants();
+        if (announce) showToast(enabled ? 'Mikrofon açıldı' : 'Mikrofon kapatıldı', enabled ? 'success' : 'info');
+        return true;
+      } catch (err) {
+        showToast('Mikrofon izni alınamadı: ' + err.message, 'error');
+        return false;
+      }
+    }
     if (enabled && !state.localMicStream) {
       const ok = await ensureMicStream();
       if (!ok) return false;
@@ -1855,6 +2268,23 @@
     const replyTo = state.replyingTo ? { ...state.replyingTo } : null;
     cancelReply();
 
+    if (state.lkRoom) {
+      const me = state.participants.get(state.myPeerId);
+      const msg = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        senderId: state.myPeerId,
+        senderName: state.myName,
+        color: me ? me.color : '#6366f1',
+        text: clean,
+        replyTo,
+        ts: Date.now()
+      };
+      state.chatHistory.push(msg);
+      renderChatMessage(msg);
+      showCinemaChatPopup(msg);
+      sendSfuData({ type: 'chat', msg });
+      return;
+    }
     if (state.isHost) {
       const me = state.participants.get(state.myPeerId);
       const msg = {
@@ -2240,10 +2670,15 @@
       const val = parseFloat(el.streamVolume.value);
       el.screenVideo.volume = val;
       el.screenVideo.muted = val === 0;
+      if (state.lkScreenAudioEl) {
+        state.lkScreenAudioEl.volume = val;
+        state.lkScreenAudioEl.muted = val === 0;
+      }
     });
 
     el.btnMuteStream.addEventListener('click', () => {
       el.screenVideo.muted = !el.screenVideo.muted;
+      if (state.lkScreenAudioEl) state.lkScreenAudioEl.muted = el.screenVideo.muted;
       el.btnMuteStream.innerHTML = el.screenVideo.muted
         ? '<i data-lucide="volume-x"></i>'
         : '<i data-lucide="volume-2"></i>';
