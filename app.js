@@ -363,23 +363,25 @@
     }
 
     // Tier 1: Standard / prefixed Fullscreen API on wrapper (Desktop + Android Chrome/Firefox)
-    // Note: We intentionally skip iOS native video.webkitEnterFullscreen() so HTML overlays
-    // (fullscreen chat input, floating emoji reactions, cinema popups, drawing) stay visible!
+    // Verify that native fullscreen ACTUALLY engaged; many mobile/in-app browsers resolve silently without entering fullscreen!
     const wrapper = el.stageVideoWrapper;
     const reqFs = wrapper.requestFullscreen || wrapper.webkitRequestFullscreen || wrapper.mozRequestFullScreen || wrapper.msRequestFullscreen;
     if (reqFs) {
       try {
         await reqFs.call(wrapper);
-        screen.orientation?.lock?.('landscape').catch(() => {});
-        state.canvasDirty = true;
-        updateFullscreenIcon();
-        return;
+        await new Promise((r) => setTimeout(r, 100));
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          screen.orientation?.lock?.('landscape').catch(() => {});
+          state.canvasDirty = true;
+          updateFullscreenIcon();
+          return;
+        }
       } catch {
-        // Fall through to CSS pseudo-fullscreen (iOS Safari & restricted mobile browsers)
+        // Fall through to CSS pseudo-fullscreen
       }
     }
 
-    // Tier 2: CSS 100dvh Pseudo-Fullscreen (works on iPhone/iOS & all mobile browsers, keeps chat + reactions!)
+    // Tier 2: Guaranteed CSS 100dvh Pseudo-Fullscreen (works on iPhone/iOS, in-app browsers & all mobile screens, keeps chat + reactions!)
     state.pseudoFullscreen = true;
     wrapper.classList.add('pseudo-fullscreen');
     state.canvasDirty = true;
