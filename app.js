@@ -728,10 +728,6 @@
   }
 
   function initFromUrl() {
-    try {
-      const old = JSON.parse(sessionStorage.getItem('peekroom_active_session'));
-      if (old && 'password' in old) sessionStorage.removeItem('peekroom_active_session');
-    } catch {}
     el.createRoomCode.value = generateRoomCode();
     const savedName = localStorage.getItem('peekroom_name');
     if (savedName) {
@@ -741,30 +737,23 @@
 
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
-    if (roomParam) {
-      const normalized = normalizeRoomCode(roomParam);
-      if (normalized) {
-        el.joinRoomCode.value = normalized;
-        el.inviteBanner.classList.remove('hidden');
-        switchLobbyTab('join');
-        el.joinName.focus();
-
-        // Auto-rejoin if iOS/mobile reloaded the tab while user was in this room
-        try {
-          const savedRaw = sessionStorage.getItem('peekroom_active_session');
-          if (savedRaw) {
-            const saved = JSON.parse(savedRaw);
-            if (saved && saved.roomCode === normalized && saved.name) {
-              el.joinName.value = saved.name;
-              if (saved.session && isSfuMode()) {
-                connectLiveKitRoom(saved.name, saved.roomCode, '', false, saved.session);
-              } else if (!saved.hasPassword && !saved.session) {
-                joinGuestRoom(saved.name, saved.roomCode, '', false);
-              }
-            }
-          }
-        } catch {}
-      }
+    const requested = normalizeRoomCode(roomParam || '');
+    if (roomParam && !requested) return;
+    const saved = PeekGate.savedRoom(requested);
+    const code = requested || (saved?.session && isSfuMode() ? saved.roomCode : '');
+    if (!code) return;
+    el.joinRoomCode.value = code;
+    el.inviteBanner.classList.remove('hidden');
+    switchLobbyTab('join');
+    if (!saved) {
+      el.joinName.focus();
+      return;
+    }
+    el.joinName.value = saved.name;
+    if (saved.session && isSfuMode()) {
+      connectLiveKitRoom(saved.name, saved.roomCode, '', false, saved.session);
+    } else if (!saved.hasPassword && !saved.session && !isSfuMode()) {
+      joinGuestRoom(saved.name, saved.roomCode, '', false);
     }
   }
 
@@ -828,6 +817,44 @@
 
   // ==================== LIVEKIT SFU ENGINE ====================
   let gate = null;
+  let awaySince = 0, pendingResume = null, resumeTimer, retryCount = 0;
+  let connecting = false, hostIdentity = null;
+
+  function retryResume() {
+    clearTimeout(resumeTimer);
+    if (!pendingResume || connecting || state.lkRoom || state.manualLeave ||
+        document.hidden || !navigator.onLine) return;
+    const saved = pendingResume;
+    pendingResume = null;
+    if (PeekGate.savedRoom(saved.roomCode)?.session !== saved.session) return;
+    connectLiveKitRoom(saved.name, saved.roomCode, '', false, saved.session);
+  }
+
+  function scheduleResume(saved) {
+    if (!saved?.session || saved.isHost || retryCount >= 4) return;
+    pendingResume = saved;
+    clearTimeout(resumeTimer);
+    resumeTimer = setTimeout(retryResume, 1000 * 2 ** retryCount++);
+  }
+
+  function notifyReturn() {
+    if (!state.isHost && hostIdentity && state.lkRoom?.state === 'connected') {
+      sendSfuData({ type: 'guest_return' }, [hostIdentity]);
+    }
+  }
+
+  function presenceNotice(p, action, sound = false) {
+    const message = (p.name || 'Katılımcı') + ' ' + action;
+    const time = new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    addSystemMessage(time + ' • ' + message);
+    if (isCurrentlyFullscreen()) showCinemaChatPopup({ senderName: 'Oda', text: message });
+    else showToast(message, 'info');
+    if (sound) playNotificationSound('join');
+    if (state.isHost && (!state.sidebarOpen || state.activeSidebarTab !== 'chat')) {
+      state.unreadCount++;
+      updateUnreadBadges();
+    }
+  }
 
   function sendSfuData(payload, destinationIdentities) {
     if (!state.lkRoom || !state.lkRoom.localParticipant) return;
@@ -837,7 +864,7 @@
       if (Array.isArray(destinationIdentities) && destinationIdentities.length > 0) {
         opts.destinationIdentities = destinationIdentities;
       }
-      state.lkRoom.localParticipant.publishData(bytes, opts);
+      state.lkRoom.localParticipant.publishData(bytes, opts).catch(() => {});
     } catch {}
   }
 
@@ -871,6 +898,11 @@
   }
 
   async function connectLiveKitRoom(name, roomCode, password, isHost, session) {
+    if (connecting || state.lkRoom) return;
+    connecting = true;
+    clearTimeout(resumeTimer);
+    pendingResume = null;
+    if (!session) retryCount = 0;
     setLobbyLoading(true);
     showLobbyError('');
     state.manualLeave = false;
@@ -883,6 +915,7 @@
         throw new Error('Oda servisini güncelleyin.');
       }
       isHost = tokenData.isHost;
+      hostIdentity = tokenData.hostId;
       gate = PeekGate.open(LIVEKIT_TOKEN_ENDPOINT, roomCode, tokenData);
       el.createPassword.value = el.joinPassword.value = '';
 
@@ -912,17 +945,28 @@
       state.hasPassword = tokenData.hasPassword;
       state.roomSettings = tokenData.settings;
 
-      room.on(RoomEvent.ParticipantConnected, (p) => {
+      const seen = new Set();
+      const announced = new Map();
+      function arrived(p, returned = false) {
+        if (room !== state.lkRoom || !p) return;
         syncLiveKitParticipants();
-        addSystemMessage(`${p.name || 'Katılımcı'} odaya katıldı.`);
-        showToast(`${p.name || 'Katılımcı'} odaya katıldı`, 'info');
-        playNotificationSound('join');
-      });
+        const previous = announced.get(p.identity);
+        if (previous && previous.sid === p.sid &&
+            (!returned || Date.now() - previous.time < 1500)) return;
+        const again = returned || seen.has(p.identity);
+        seen.add(p.identity);
+        announced.set(p.identity, { sid: p.sid, time: Date.now() });
+        presenceNotice(p, again ? 'odaya geri döndü.' : 'odaya katıldı.', true);
+      }
+      room.on(RoomEvent.ParticipantConnected, p => arrived(p));
 
       room.on(RoomEvent.ParticipantDisconnected, (p) => {
+        const current = room.remoteParticipants.get(p.identity);
+        if (room !== state.lkRoom || (current && current.sid !== p.sid)) return;
+        announced.delete(p.identity);
         removeRemoteMicAudio(p.identity);
         syncLiveKitParticipants();
-        addSystemMessage(`${p.name || 'Katılımcı'} odadan ayrıldı.`);
+        presenceNotice(p, 'odadan ayrıldı.');
       });
 
       room.on(RoomEvent.TrackMuted, () => syncLiveKitParticipants());
@@ -931,6 +975,7 @@
       room.on(RoomEvent.LocalTrackUnpublished, () => syncLiveKitParticipants());
 
       room.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
+        if (state.lkRoom !== room) return;
         if (publication.source === Track.Source.ScreenShare && track.kind === Track.Kind.Video) {
           if (state.roomSettings.hostOnlyShare && participant.identity !== tokenData.hostId) return;
           state.lkScreenTrack = track;
@@ -960,6 +1005,7 @@
       });
 
       room.on(RoomEvent.TrackUnsubscribed, (track, publication, participant) => {
+        if (state.lkRoom !== room) return;
         if (publication.source === Track.Source.ScreenShare) {
           if (state.activeSharerId === participant.identity) {
             state.lkScreenTrack = null;
@@ -984,15 +1030,24 @@
       });
 
       room.on(RoomEvent.Reconnected, () => {
+        if (state.lkRoom !== room) return;
         el.connectionDot.classList.add('online');
         showToast('Odaya yeniden bağlanıldı!', 'success');
         syncLiveKitParticipants();
+        notifyReturn();
       });
 
-      room.on(RoomEvent.Disconnected, () => {
-        if (!state.manualLeave && state.lkRoom === room) {
-          leaveRoom('Oda bağlantısı sonlandı.', true);
-        }
+      room.on(RoomEvent.Disconnected, reason => {
+        if (state.manualLeave || state.lkRoom !== room || connecting) return;
+        const reasons = window.LivekitClient.DisconnectReason || {};
+        const replaced = reason != null && reason === reasons.DUPLICATE_IDENTITY;
+        const terminal = ['PARTICIPANT_REMOVED', 'ROOM_DELETED', 'ROOM_CLOSED']
+          .some(key => reason != null && reason === reasons[key]);
+        const saved = PeekGate.savedRoom(roomCode);
+        leaveRoom('Oda bağlantısı sonlandı.', terminal);
+        if (replaced) {
+          sessionStorage.removeItem('peekroom_active_session');
+        } else if (!terminal && !isHost) scheduleResume(saved);
       });
 
       room.on(RoomEvent.DataReceived, (payload, participant) => {
@@ -1006,6 +1061,10 @@
         if (['sfu_welcome', 'sfu_rejected', 'room_settings', 'force_mute', 'kicked'].includes(data.type) && !fromHost) return;
         if (['draw_segment', 'draw_clear'].includes(data.type) && !fromHost && !state.roomSettings.allowGuestDraw) return;
         switch (data.type) {
+          case 'guest_return': {
+            if (state.isHost) arrived(participant, true);
+            break;
+          }
           case 'stream_rates': {
             if (senderId !== state.activeSharerId || state.localScreenStream) return;
             const values = [data.capture, data.encoded, data.fps];
@@ -1018,6 +1077,7 @@
           }
           case 'sfu_hello': {
             if (!state.isHost || !senderId) return;
+            arrived(participant, !!data.resumed);
             sendSfuData({
               type: 'sfu_welcome',
               hasPassword: state.hasPassword,
@@ -1101,19 +1161,20 @@
 
       // Block joining nonexistent / empty rooms and clear stale invite link
       if (!isHost && !room.remoteParticipants.has(tokenData.hostId)) {
-        state.manualLeave = true;
+        state.manualLeave = !session;
         state.lkRoom = null;
         try { await room.disconnect(); } catch {}
-        sessionStorage.removeItem('peekroom_active_session');
-        clearRoomUrlParam(true);
+        if (session) scheduleResume(PeekGate.savedRoom(roomCode));
+        else clearRoomUrlParam(true);
         showLobbyError('Bu oda bulunamadı veya odada aktif kimse yok.');
         setLobbyLoading(false);
         return;
       }
 
-      sessionStorage.setItem('peekroom_active_session', JSON.stringify({
-        name, roomCode, session: tokenData.session
-      }));
+      PeekGate.remember(name, roomCode, tokenData);
+      retryCount = 0;
+      awaySince = 0;
+      for (const p of room.remoteParticipants.values()) seen.add(p.identity);
 
       syncLiveKitParticipants();
       enterRoomUI();
@@ -1123,20 +1184,28 @@
         addSystemMessage(`"${roomCode}" SFU odası oluşturuldu (Yüksek FPS modu).`);
         showToast('Yüksek FPS SFU odası hazır!', 'success');
       } else {
-        sendSfuData({ type: 'sfu_hello' }, [tokenData.hostId]);
-        addSystemMessage(`"${roomCode}" SFU odasına katıldın.`);
-        showToast('Odaya bağlandın!', 'success');
+        sendSfuData({ type: 'sfu_hello', resumed: !!session }, [tokenData.hostId]);
+        addSystemMessage(session ? 'Oturumun geri yüklendi.' : `"${roomCode}" SFU odasına katıldın.`);
+        showToast(session ? 'Odaya geri döndün.' : 'Odaya bağlandın!', 'success');
       }
     } catch (err) {
-      gate?.close();
+      gate?.close(!session);
       gate = null;
-      if (session) sessionStorage.removeItem('peekroom_active_session');
+      if (session) {
+        if ([400, 403, 404].includes(err.status)) {
+          PeekGate.forget(roomCode, session);
+        } else {
+          scheduleResume(PeekGate.savedRoom(roomCode));
+        }
+      }
       if (state.lkRoom) {
         try { state.lkRoom.disconnect(); } catch {}
         state.lkRoom = null;
       }
       showLobbyError(err.message || 'SFU bağlantısı kurulamadı.');
       setLobbyLoading(false);
+    } finally {
+      connecting = false;
     }
   }
 
@@ -1144,6 +1213,7 @@
   let audioUnlockArmed = false;
   function unlockAllRemoteAudio() {
     audioUnlockArmed = false;
+    if (el.screenVideo.srcObject && el.screenVideo.paused) el.screenVideo.play().catch(() => {});
     if (state.lkRoom) state.lkRoom.startAudio().catch(() => {});
     if (state.lkScreenAudioEl) {
       const vol = parseFloat(el.streamVolume.value);
@@ -1216,7 +1286,10 @@
   }
 
   function leaveRoom(reasonMsg, isManual = true) {
-    gate?.close();
+    clearTimeout(resumeTimer);
+    pendingResume = null;
+    hostIdentity = null;
+    gate?.close(isManual);
     gate = null;
     state.roomPassword = '';
     el.createPassword.value = el.joinPassword.value = '';
@@ -1228,7 +1301,7 @@
     }
     state.lastSeenMap.clear();
     if (isManual) {
-      sessionStorage.removeItem('peekroom_active_session');
+      PeekGate.forget(state.roomCode);
     }
     if (state.pseudoFullscreen) toggleFullscreen();
     setDrawMode(false);
@@ -2334,7 +2407,9 @@
 
     el.presenterName.textContent = presenterName;
     el.streamMeta.textContent = metaLabel ? `• ${metaLabel}` : '';
-    el.screenVideo.play().catch(() => {});
+    el.screenVideo.play().catch(err => {
+      if (err.name === 'NotAllowedError' && el.screenVideo.srcObject === stream) armMobileAudioUnlock();
+    });
 
     state.canvasDirty = true;
     startAnnotationRenderLoop();
@@ -2947,15 +3022,30 @@
 
     setupKeyboardShortcuts();
 
-    // Auto-reconnect when returning to the app/tab on iOS/Android
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && !state.isHost && !state.manualLeave) {
-        if (!el.roomView.classList.contains('hidden')) {
-          const dead = !state.hostConnection || !state.hostConnection.open;
-          if (dead) attemptGuestReconnect();
+    // LiveKit manages its own connection. A missing PeerJS connection is
+    // expected in an SFU room, including after backgrounding on mobile.
+    const foreground = () => {
+      if (document.hidden || state.manualLeave) return;
+      if (state.lkRoom) {
+        syncLiveKitParticipants();
+        if (el.screenVideo.srcObject && el.screenVideo.paused) {
+          el.screenVideo.play().catch(armMobileAudioUnlock);
         }
+        if (!state.isHost && awaySince && Date.now() - awaySince >= 1500) notifyReturn();
+      } else if (pendingResume) {
+        retryResume();
+      } else if (state.peer && !state.isHost && !state.hostConnection?.open &&
+                 !el.roomView.classList.contains('hidden')) {
+        attemptGuestReconnect();
       }
+      awaySince = 0;
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) awaySince = Date.now();
+      else foreground();
     });
+    window.addEventListener('pageshow', e => { if (e.persisted) foreground(); });
+    window.addEventListener('online', () => { if (pendingResume) retryResume(); });
 
     window.addEventListener('beforeunload', () => {
       if (state.peer) state.peer.destroy();
