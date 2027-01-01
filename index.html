@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="PeekRoom" />
-  <link rel="manifest" href="manifest.json?v=3" />
+  <link rel="manifest" href="manifest.json?v=4" />
   <link rel="icon" type="image/svg+xml" href="icon.svg?v=3" />
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png?v=3" />
   <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png?v=3" />
@@ -15,13 +15,14 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css?v=15" />
+  <link rel="stylesheet" href="styles.css?v=16" />
   <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.9.1/dist/livekit-client.umd.js" defer></script>
   <script src="https://unpkg.com/lucide@0.469.0/dist/umd/lucide.min.js" defer></script>
-  <script src="screen.js?v=6" defer></script>
+  <script src="screen.js?v=7" defer></script>
   <script src="room-gate.js?v=2" defer></script>
-  <script src="app.js?v=23" defer></script>
+  <script src="room-tools.js?v=1" defer></script>
+  <script src="app.js?v=24" defer></script>
 </head>
 <body>
   <!-- Toast Container -->
@@ -150,9 +151,6 @@
       </div>
 
       <div class="room-header-right">
-        <span id="ptt-badge" class="ptt-badge hidden">
-          <i data-lucide="mic"></i> Bas-Konuş
-        </span>
         <button id="btn-sound-toggle" class="btn btn-ghost btn-sm" type="button" title="Bildirim Sesi Açık/Kapalı">
           <i data-lucide="bell"></i>
         </button>
@@ -190,7 +188,7 @@
                 <span>Davet Linkini Kopyala</span>
               </button>
             </div>
-            <p class="shortcut-hint">Kısayollar: <kbd>M</kbd> Mikrofon • <kbd>V</kbd> / <kbd>Space</kbd> Bas-Konuş • <kbd>F</kbd> Tam Ekran</p>
+            <p class="shortcut-hint"><kbd>F</kbd> Tam Ekran</p>
           </div>
 
           <!-- Active Video Stage -->
@@ -278,11 +276,6 @@
         <!-- Bottom Control Dock -->
         <div class="control-dock">
           <div class="dock-group">
-            <button id="btn-mic" class="dock-btn" type="button" title="Mikrofonu Aç/Kapat (M) • Bas-Konuş: V / Space">
-              <i data-lucide="mic-off"></i>
-              <span>Mikrofon</span>
-            </button>
-
             <button id="btn-share-screen" class="dock-btn dock-btn-accent" type="button">
               <i data-lucide="monitor-up"></i>
               <span>Ekran Paylaş</span>
@@ -367,6 +360,7 @@
             <button type="button" class="emoji-opt">🎧</button>
           </div>
 
+          <div id="typing-line" role="status" class="hidden"></div>
           <form id="chat-form" class="chat-input-bar">
             <button id="btn-emoji-toggle" type="button" class="btn-emoji" title="Emoji Ekle">
               <i data-lucide="smile"></i>
@@ -399,13 +393,22 @@
             </label>
           </div>
 
+          <div id="monitor-title" class="hidden">
+            <strong><i data-lucide="activity"></i> Canlı performans</strong>
+            <span id="watch-count"></span>
+          </div>
           <div id="participants-list" class="participants-list"></div>
+          <div id="recent-leaves" class="hidden"></div>
+          <div class="device-options">
+            <label class="host-toggle-row"><span>Mobil veri tasarrufu</span><input type="checkbox" id="data-saver" /></label>
+            <label class="host-toggle-row"><span id="buzz-label">Titreşimli bildirimler</span><input type="checkbox" id="buzz" /></label>
+          </div>
         </div>
       </aside>
     </div>
   </div>
 
-  <!-- Hidden Audio Container for Remote Microphones & Screen Audio -->
+  <!-- Hidden Audio Container for Screen Audio -->
   <div id="remote-audios" class="sr-audio-bin" aria-hidden="true"></div>
 </body>
 </html>

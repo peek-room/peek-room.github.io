@@ -1,7 +1,7 @@
 {
   "name": "PeekRoom — Özel Ekran Paylaşımı",
   "short_name": "PeekRoom",
-  "description": "Özel odada ekran paylaşımı, canlı çizim, sesli görüşme ve anlık sohbet.",
+  "description": "Özel odada ekran paylaşımı, canlı çizim, sistem sesi ve anlık sohbet.",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0b0f19",

@@ -41,8 +41,9 @@
       pending = true;
       try {
         const params = sender.getParameters();
-        if (params.encodings?.length !== 1) return;
-        const enc = params.encodings[0];
+        if (!params.encodings?.length) return;
+        const enc = params.encodings[params.encodings.length - 1];
+        if (enc.active === false) return;
         // The selected tab can be shorter than the capture settings at startup.
         const current = enc.scaleResolutionDownBy || 1;
         const sourceHeight = frameHeight ? frameHeight * current : height;
@@ -88,8 +89,8 @@
     if (!sender?.getParameters) return;
     try {
       const params = sender.getParameters();
-      if (params.encodings?.length !== 1) return;
-      const encoding = params.encodings[0];
+      if (!params.encodings?.length) return;
+      const encoding = params.encodings[params.encodings.length - 1];
       if (encoding.maxFramerate > 0 && encoding.maxFramerate < preset.frameRate) {
         encoding.maxFramerate = preset.frameRate;
         await sender.setParameters(params);
@@ -101,9 +102,22 @@
   // expose a permanent zero for MediaStream video playback quality.
   function createMeter(video, receiver) {
     let last, callback, presented, stopped = false;
+    let delay, delayAt, renderDelay, renderAt;
     function observe(_, meta) {
       if (stopped) return;
       presented = meta.presentedFrames;
+      const display = meta.expectedDisplayTime - meta.receiveTime;
+      if (Number.isFinite(display) && display >= 0 && display < 30000) {
+        renderDelay = renderDelay == null ? display : renderDelay * .9 + display * .1;
+        renderAt = meta.expectedDisplayTime;
+      }
+      // Both values use the receiver's monotonic clock. Remote capture time
+      // is estimated by the browser and may be absent until RTCP sync.
+      const ms = meta.expectedDisplayTime - meta.captureTime;
+      if (meta.captureTime > 0 && Number.isFinite(ms) && ms >= 0 && ms < 30000) {
+        delay = delay == null ? ms : delay * 0.9 + ms * 0.1;
+        delayAt = meta.expectedDisplayTime;
+      }
       callback = video.requestVideoFrameCallback(observe);
     }
     if (receiver && video.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(observe);
@@ -125,7 +139,10 @@
         now, id: rtp?.id, presented,
         played: quality?.totalVideoFrames - quality?.droppedVideoFrames,
         decoded: rtp?.framesDecoded, sent: rtp?.framesSent,
-        encoded: rtp?.framesEncoded, captured: source?.frames
+        packets: rtp?.packetsReceived, lost: rtp?.packetsLost, dropped: rtp?.framesDropped,
+        encoded: rtp?.framesEncoded, captured: source?.frames,
+        encodeTime: rtp?.totalEncodeTime, decodeTime: rtp?.totalDecodeTime,
+        bufferTime: rtp?.jitterBufferDelay, emitted: rtp?.jitterBufferEmittedCount
       };
       function rate(key) {
         if (!last || last.id !== current.id || now - last.now < 500) return null;
@@ -142,13 +159,28 @@
       const reason = { cpu: 'İşlemci sınırı', bandwidth: 'Ağ sınırı', other: 'Diğer sınır' }[rtp?.qualityLimitationReason];
       const capture = rate('captured') ?? source?.framesPerSecond;
       const encoded = rate('encoded');
+      const latency = receiver && now - delayAt < 3500 ? Math.round(delay) : null;
+      function meanMs(duration, count) {
+        if (!last || last.id !== current.id) return null;
+        const n = current[count] - last[count];
+        const seconds = current[duration] - last[duration];
+        return n > 0 && Number.isFinite(seconds) && seconds >= 0 ? Math.round(seconds * 1000 / n) : null;
+      }
+      const encodeMs = meanMs('encodeTime', 'encoded');
+      const buffered = meanMs('bufferTime', 'emitted');
+      const decoded = meanMs('decodeTime', 'decoded');
+      const renderMs = now - renderAt < 3500 ? Math.round(renderDelay) :
+        buffered != null && decoded != null ? buffered + decoded : null;
+      const lost = rate('lost'), packets = rate('packets'), dropped = rate('dropped');
+      const loss = packets > 0 && lost != null ? lost / (packets + lost) : null;
+      const dropRatio = output > 0 && dropped != null ? dropped / (output + dropped) : null;
       const format = n => Number.isFinite(n) ? Math.round(n) + ' FPS' : '—';
       const detail = [size, ...(receiver ?
         ['Oynatma ' + format(played || null), 'Alım ' + format(transport)] :
         ['Yakalama ' + format(capture), 'Kodlama ' + format(encoded), 'Gönderim ' + format(transport), reason]
       )].filter(Boolean).join(' • ');
       last = current;
-      return { fps, ping, detail, capture, encoded, frameHeight: rtp?.frameHeight, limitation: rtp?.qualityLimitationReason,
+      return { fps, ping, detail, size, latency, renderMs, encodeMs, loss, dropRatio, capture, encoded, frameHeight: rtp?.frameHeight, limitation: rtp?.qualityLimitationReason,
         fallback: receiver && !played && fps > 0 };
     }
 

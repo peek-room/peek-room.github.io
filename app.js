@@ -68,16 +68,10 @@
 
     // Media
     localScreenStream: null,
-    localMicStream: null,
-    micEnabled: false,
-    pttActive: false,
-    pttKey: null,
     activeSharerId: null,
     activeShareMeta: '',
     activeScreenCall: null,
     outgoingScreenCalls: new Map(),
-    outgoingMicCalls: new Map(),
-    incomingMicAudios: new Map(),
 
     // Live Stats (Ping / FPS) & Auto-hide controls
     statsTimer: null,
@@ -132,7 +126,6 @@
     roomCodeDisplay: document.getElementById('room-code-display'),
     roomLockBadge: document.getElementById('room-lock-badge'),
     roomClosedBadge: document.getElementById('room-closed-badge'),
-    pttBadge: document.getElementById('ptt-badge'),
     connectionDot: document.getElementById('connection-dot'),
     btnCopyLink: document.getElementById('btn-copy-link'),
     btnSoundToggle: document.getElementById('btn-sound-toggle'),
@@ -169,7 +162,6 @@
     colorSwatches: document.getElementById('color-swatches'),
     btnClearDraw: document.getElementById('btn-clear-draw'),
 
-    btnMic: document.getElementById('btn-mic'),
     btnShareScreen: document.getElementById('btn-share-screen'),
     btnDrawToggle: document.getElementById('btn-draw-toggle'),
     qualitySelect: document.getElementById('quality-select'),
@@ -199,10 +191,16 @@
     remoteAudios: document.getElementById('remote-audios')
   };
 
+  const tools = PeekTools.create({
+    state, el, sendControlMessage, sendSfuData, broadcastFromHost, showToast,
+    isCurrentlyFullscreen, hostId: () => hostIdentity || state.hostConnection?.peer
+  });
+
   const drawCtx = el.annotationCanvas.getContext('2d');
 
   // ==================== NOTIFICATION SOUNDS (WEB AUDIO API) ====================
   function playNotificationSound(type = 'message') {
+    tools.buzz(type);
     if (!state.soundEnabled) return;
     try {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -472,7 +470,7 @@
   }
 
   // ==================== LIVE CONNECTION STATS (PING / FPS) ====================
-  let statsMeter, statsToast, publisherStats;
+  let statsMeter, statsToast;
   function startStatsMonitor(isLocalPreview, adapt) {
     stopStatsMonitor();
     el.netStatsPill.classList.remove('hidden');
@@ -491,7 +489,8 @@
       finally { busy = false; }
       if (statsMeter !== meter) return;
       const sample = meter.sample(report);
-      const { fps, ping, detail, fallback, capture, encoded, limitation } = sample;
+      const { fps, ping, detail, fallback, capture } = sample;
+      tools.sample(sample, isLocalPreview);
       const alone = isLocalPreview && (state.lkRoom
         ? state.lkRoom.remoteParticipants.size === 0
         : state.participants.size <= 1);
@@ -505,17 +504,11 @@
       }
       if (isLocalPreview && state.lkRoom && Number.isFinite(fps)) {
         adapt?.(sample);
-        // Only transient frame counters, sent to current room participants.
-        const bytes = new TextEncoder().encode(JSON.stringify({
-          type: 'stream_rates', capture, encoded, fps, limitation
-        }));
-        state.lkRoom.localParticipant.publishData(bytes, { reliable: false }).catch(() => {});
       }
       const rate = fps == null ? '-- FPS' : fps + ' FPS' + (fallback ? ' (alım)' : '');
       const delay = ping != null ? ping + ' ms' : (state.lkRoom ? 'SFU' : '-- ms');
       el.netStatsText.textContent = !report && isLocalPreview ? 'Yerel Önizleme' : rate + ' • ' + delay;
-      el.netStatsPill.title = !isLocalPreview && publisherStats && performance.now() - publisherStats.time < 6000
-        ? detail + ' • ' + publisherStats.text : detail;
+      el.netStatsPill.title = detail;
       const bad = ping >= 180 || (fps != null && fps < 12);
       const warn = ping >= 80 || (fps != null && fps < 22);
       el.netStatsDot.className = 'net-dot ' + (bad ? 'bad' : warn ? 'warn' : 'good');
@@ -525,7 +518,7 @@
   }
 
   function stopStatsMonitor() {
-    publisherStats = null;
+    tools.clearSample();
     statsToast?.remove();
     statsToast = null;
     statsMeter?.stop();
@@ -886,7 +879,6 @@
         clientId: p.identity,
         name: p.name || 'Katılımcı',
         isHost,
-        micOn: Boolean(p.isMicrophoneEnabled),
         isSharing,
         color: pickColor((p.name || 'K') + p.identity)
       });
@@ -919,22 +911,8 @@
       gate = PeekGate.open(LIVEKIT_TOKEN_ENDPOINT, roomCode, tokenData);
       el.createPassword.value = el.joinPassword.value = '';
 
-      const { Room, RoomEvent, Track, AudioPresets } = window.LivekitClient;
-      const micAudioPreset = (AudioPresets && AudioPresets.music) || { maxBitrate: 48_000 };
-      const room = new Room({
-        adaptiveStream: false,
-        dynacast: true,
-        audioCaptureDefaults: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        },
-        publishDefaults: {
-          audioPreset: micAudioPreset,
-          dtx: false,
-          red: true
-        }
-      });
+      const { Room, RoomEvent, Track } = window.LivekitClient;
+      const room = new Room({ adaptiveStream: false, dynacast: true });
 
       state.lkRoom = room;
       state.myPeerId = tokenData.identity || state.clientId;
@@ -959,12 +937,17 @@
         presenceNotice(p, again ? 'odaya geri döndü.' : 'odaya katıldı.', true);
       }
       room.on(RoomEvent.ParticipantConnected, p => arrived(p));
+      room.on(RoomEvent.ConnectionQualityChanged, (quality, p) => {
+        if (state.lkRoom === room && state.isHost && quality === 'lost' && p?.identity) {
+          tools.recovering(p.identity);
+        }
+      });
 
       room.on(RoomEvent.ParticipantDisconnected, (p) => {
         const current = room.remoteParticipants.get(p.identity);
         if (room !== state.lkRoom || (current && current.sid !== p.sid)) return;
+        tools.depart(p.identity, p.name);
         announced.delete(p.identity);
-        removeRemoteMicAudio(p.identity);
         syncLiveKitParticipants();
         presenceNotice(p, 'odadan ayrıldı.');
       });
@@ -981,8 +964,10 @@
           state.lkScreenTrack = track;
           state.activeSharerId = participant.identity;
           showStageVideo(new MediaStream([track.mediaStreamTrack]), participant.name || 'Katılımcı', 'SFU', false);
+          tools.subscribe(publication);
           syncLiveKitParticipants();
         } else if (publication.source === Track.Source.ScreenShareAudio && track.kind === Track.Kind.Audio) {
+          if (state.roomSettings.hostOnlyShare && participant.identity !== tokenData.hostId) return;
           if (state.lkScreenAudioEl) {
             state.lkScreenAudioEl.remove();
             state.lkScreenAudioEl = null;
@@ -998,9 +983,6 @@
           audioEl.play().catch(() => {
             armMobileAudioUnlock();
           });
-        } else if (publication.source === Track.Source.Microphone && track.kind === Track.Kind.Audio) {
-          attachRemoteMicAudio(participant.identity, new MediaStream([track.mediaStreamTrack]));
-          syncLiveKitParticipants();
         }
       });
 
@@ -1018,13 +1000,11 @@
             state.lkScreenAudioEl.remove();
             state.lkScreenAudioEl = null;
           }
-        } else if (publication.source === Track.Source.Microphone) {
-          removeRemoteMicAudio(participant.identity);
-          syncLiveKitParticipants();
         }
       });
 
       room.on(RoomEvent.Reconnecting, () => {
+        if (state.lkRoom === room) tools.reconnecting(true);
         el.connectionDot.classList.remove('online');
         showToast('SFU bağlantısı yenileniyor...', 'info');
       });
@@ -1032,6 +1012,7 @@
       room.on(RoomEvent.Reconnected, () => {
         if (state.lkRoom !== room) return;
         el.connectionDot.classList.add('online');
+        tools.reconnecting(false);
         showToast('Odaya yeniden bağlanıldı!', 'success');
         syncLiveKitParticipants();
         notifyReturn();
@@ -1057,22 +1038,13 @@
         const senderId = participant ? participant.identity : null;
 
         if (!senderId || room !== state.lkRoom) return;
+        if (tools.receive(data, senderId)) return;
         const fromHost = senderId === tokenData.hostId;
-        if (['sfu_welcome', 'sfu_rejected', 'room_settings', 'force_mute', 'kicked'].includes(data.type) && !fromHost) return;
+        if (['sfu_welcome', 'sfu_rejected', 'room_settings', 'kicked'].includes(data.type) && !fromHost) return;
         if (['draw_segment', 'draw_clear'].includes(data.type) && !fromHost && !state.roomSettings.allowGuestDraw) return;
         switch (data.type) {
           case 'guest_return': {
             if (state.isHost) arrived(participant, true);
-            break;
-          }
-          case 'stream_rates': {
-            if (senderId !== state.activeSharerId || state.localScreenStream) return;
-            const values = [data.capture, data.encoded, data.fps];
-            if (!values.every(n => Number.isFinite(n) && n >= 0 && n <= 500)) return;
-            const limit = data.limitation === 'cpu' ? ' (CPU)' :
-              data.limitation === 'bandwidth' ? ' (ağ)' : '';
-            publisherStats = { time: performance.now(),
-              text: 'Yayıncı yakalama/kodlama/gönderim ' + values.map(Math.round).join('/') + ' FPS' + limit };
             break;
           }
           case 'sfu_hello': {
@@ -1112,7 +1084,9 @@
             break;
           }
           case 'chat': {
-            if (!data.msg) return;
+            if (!data.msg || typeof data.msg.text !== 'string') return;
+            data.msg.senderId = senderId;
+            data.msg.senderName = participant.name || 'Katılımcı';
             state.chatHistory.push(data.msg);
             renderChatMessage(data.msg);
             showCinemaChatPopup(data.msg);
@@ -1136,11 +1110,6 @@
               state.roomSettings = data.roomSettings;
               applyRoomSettingsUI();
             }
-            break;
-          }
-          case 'force_mute': {
-            setMicrophoneEnabled(false, false);
-            showToast('Oda sahibi mikrofonunuzu kapattı.', 'info');
             break;
           }
           case 'kicked': {
@@ -1221,9 +1190,6 @@
       state.lkScreenAudioEl.muted = vol === 0;
       state.lkScreenAudioEl.play().catch(() => {});
     }
-    for (const audio of state.incomingMicAudios.values()) {
-      audio.play().catch(() => {});
-    }
   }
 
   function armMobileAudioUnlock() {
@@ -1259,6 +1225,7 @@
     el.roomCodeDisplay.textContent = state.roomCode;
     el.roomLockBadge.classList.toggle('hidden', !state.hasPassword);
     el.hostControls.classList.toggle('hidden', !state.isHost);
+    tools.enter();
 
     const url = new URL(window.location.href);
     url.searchParams.set('room', state.roomCode);
@@ -1286,6 +1253,7 @@
   }
 
   function leaveRoom(reasonMsg, isManual = true) {
+    tools.leave();
     clearTimeout(resumeTimer);
     pendingResume = null;
     hostIdentity = null;
@@ -1308,14 +1276,7 @@
     stopAnnotationRenderLoop();
     stopStatsMonitor();
     stopScreenShare(false);
-    stopMicrophone(false);
     cancelReply();
-
-    for (const audio of state.incomingMicAudios.values()) {
-      audio.srcObject = null;
-      audio.remove();
-    }
-    state.incomingMicAudios.clear();
 
     if (state.activeScreenCall) {
       state.activeScreenCall.close();
@@ -1392,7 +1353,6 @@
         clientId: state.clientId,
         name,
         isHost: true,
-        micOn: false,
         isSharing: false,
         color: pickColor(name + id)
       });
@@ -1459,7 +1419,6 @@
             clientId: guestClientId,
             name: guestName,
             isHost: false,
-            micOn: false,
             isSharing: false,
             color: pickColor(guestName + guestClientId)
           };
@@ -1498,15 +1457,6 @@
             }
           }
 
-          if (state.micEnabled && state.localMicStream) callPeerWithMic(conn.peer);
-          for (const [pId, p] of state.participants.entries()) {
-            if (p.micOn && pId !== state.myPeerId && pId !== conn.peer) {
-              const pConn = state.guestConnections.get(pId);
-              if (pConn && pConn.open) {
-                pConn.send({ type: 'request_mic_for', targetPeerId: conn.peer });
-              }
-            }
-          }
           return;
         }
 
@@ -1539,6 +1489,7 @@
     const sender = state.participants.get(senderId);
     if (!sender) return;
     state.lastSeenMap.set(senderId, Date.now());
+    if (tools.receive(data, senderId)) return;
     if (data.type === 'pong' || data.type === 'ping') return;
 
     switch (data.type) {
@@ -1587,13 +1538,6 @@
         if (!state.roomSettings.allowGuestDraw) return;
         clearAnnotations(false);
         broadcastFromHost({ type: 'draw_clear' }, senderId);
-        break;
-      }
-
-      case 'mic_state': {
-        sender.micOn = Boolean(data.micOn);
-        renderParticipants();
-        broadcastFromHost({ type: 'mic_state', peerId: senderId, micOn: sender.micOn });
         break;
       }
 
@@ -1654,21 +1598,6 @@
     showToast(`${p.name} odadan çıkarıldı.`, 'info');
   }
 
-  function hostMuteGuest(peerId) {
-    if (!state.isHost) return;
-    const p = state.participants.get(peerId);
-    if (!p) return;
-    if (state.lkRoom) {
-      sendSfuData({ type: 'force_mute' }, [peerId]);
-      showToast(`${p.name} susturuldu.`, 'info');
-      return;
-    }
-    const conn = state.guestConnections.get(peerId);
-    if (!conn) return;
-    conn.send({ type: 'force_mute' });
-    showToast(`${p.name} susturuldu.`, 'info');
-  }
-
   async function hostUpdateSettings() {
     if (!state.isHost) return;
     const next = {
@@ -1694,6 +1623,7 @@
     const p = state.participants.get(peerId);
     if (!p) return;
 
+    tools.depart(peerId, p.name);
     state.guestConnections.delete(peerId);
     state.participants.delete(peerId);
     state.lastSeenMap.delete(peerId);
@@ -1889,6 +1819,7 @@
   }
 
   function handleGuestReceivedMessage(data) {
+    if (tools.receive(data, data.from || state.hostConnection?.peer)) return;
     switch (data.type) {
       case 'peer_joined': {
         state.participants.set(data.participant.id, data.participant);
@@ -1900,6 +1831,7 @@
       }
 
       case 'peer_left': {
+        tools.depart(data.peerId, data.name);
         state.participants.delete(data.peerId);
         cleanupPeerMedia(data.peerId);
         renderParticipants();
@@ -1940,23 +1872,6 @@
         break;
       }
 
-      case 'force_mute': {
-        if (state.micEnabled && state.localMicStream) {
-          setMicrophoneEnabled(false, false);
-          showToast('Oda sahibi mikrofonunuzu kapattı.', 'info');
-        }
-        break;
-      }
-
-      case 'mic_state': {
-        const p = state.participants.get(data.peerId);
-        if (p) {
-          p.micOn = Boolean(data.micOn);
-          renderParticipants();
-        }
-        break;
-      }
-
       case 'share_started': {
         for (const p of state.participants.values()) p.isSharing = false;
         if (state.localScreenStream && data.peerId !== state.myPeerId) stopScreenShare(false);
@@ -1989,17 +1904,14 @@
         break;
       }
 
-      case 'request_mic_for': {
-        if (state.micEnabled && state.localMicStream && data.targetPeerId) callPeerWithMic(data.targetPeerId);
-        break;
-      }
     }
   }
 
-  // ==================== MEDIA (SCREEN + MIC + PUSH-TO-TALK) ====================
+  // ==================== MEDIA (SCREEN) ====================
   function setupCommonPeerHandlers(peer) {
     peer.on('call', (call) => {
       const meta = call.metadata || {};
+      if (meta.kind !== 'screen') { call.close(); return; }
       call.answer();
 
       call.on('stream', (remoteStream) => {
@@ -2009,8 +1921,6 @@
           const sharer = state.participants.get(call.peer);
           const presenter = meta.name || (sharer ? sharer.name : 'Katılımcı');
           showStageVideo(remoteStream, presenter, meta.quality || state.activeShareMeta, false);
-        } else if (meta.kind === 'mic') {
-          attachRemoteMicAudio(call.peer, remoteStream);
         }
       });
 
@@ -2018,8 +1928,6 @@
         if (meta.kind === 'screen' && state.activeScreenCall === call) {
           state.activeScreenCall = null;
           if (!state.localScreenStream) clearStageVideo();
-        } else if (meta.kind === 'mic') {
-          removeRemoteMicAudio(call.peer);
         }
       });
     });
@@ -2039,7 +1947,7 @@
     const preset = QUALITY_PRESETS[presetKey] || QUALITY_PRESETS['720p60'];
     const includeAudio = el.systemAudioToggle.checked;
 
-    // Keep a single encoding and avoid an extra backup stream.
+    // Dynacast suspends the economy layer while no viewer requests it.
     if (state.lkRoom) {
       try {
         const { Track, AudioPresets } = window.LivekitClient;
@@ -2062,7 +1970,8 @@
           {
             videoCodec: preset.frameRate === 60 ? fastCodec : 'h264',
             backupCodec: false,
-            simulcast: false,
+            simulcast: true,
+            screenShareSimulcastLayers: [new window.LivekitClient.VideoPreset(640, 360, 550000, 20)],
             degradationPreference: 'maintain-resolution',
             audioPreset: screenAudioPreset,
             dtx: false,
@@ -2253,139 +2162,9 @@
     }
   }
 
-  async function ensureMicStream() {
-    if (state.localMicStream) return true;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: 48000,
-          channelCount: 1
-        },
-        video: false
-      });
-      state.localMicStream = stream;
-      for (const peerId of state.participants.keys()) {
-        if (peerId !== state.myPeerId) callPeerWithMic(peerId);
-      }
-      return true;
-    } catch (err) {
-      showToast('Mikrofon izni alınamadı: ' + err.message, 'error');
-      return false;
-    }
-  }
-
-  async function setMicrophoneEnabled(enabled, announce = true) {
-    if (state.lkRoom) {
-      try {
-        const { AudioPresets } = window.LivekitClient;
-        const micAudioPreset = (AudioPresets && AudioPresets.music) || { maxBitrate: 48_000 };
-        await state.lkRoom.localParticipant.setMicrophoneEnabled(
-          enabled,
-          enabled
-            ? {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true
-              }
-            : undefined,
-          enabled
-            ? {
-                audioPreset: micAudioPreset,
-                dtx: false,
-                red: true
-              }
-            : undefined
-        );
-        state.micEnabled = enabled;
-        updateControlButtons();
-        syncLiveKitParticipants();
-        if (announce) showToast(enabled ? 'Mikrofon açıldı' : 'Mikrofon kapatıldı', enabled ? 'success' : 'info');
-        return true;
-      } catch (err) {
-        showToast('Mikrofon izni alınamadı: ' + err.message, 'error');
-        return false;
-      }
-    }
-    if (enabled && !state.localMicStream) {
-      const ok = await ensureMicStream();
-      if (!ok) return false;
-    }
-    state.micEnabled = enabled;
-    if (state.localMicStream) {
-      state.localMicStream.getAudioTracks().forEach((t) => { t.enabled = enabled; });
-    }
-    const me = state.participants.get(state.myPeerId);
-    if (me) me.micOn = enabled;
-
-    if (state.isHost) {
-      broadcastFromHost({ type: 'mic_state', peerId: state.myPeerId, micOn: enabled });
-    } else if (state.hostConnection && state.hostConnection.open) {
-      state.hostConnection.send({ type: 'mic_state', micOn: enabled });
-    }
-
-    updateControlButtons();
-    renderParticipants();
-    if (announce) showToast(enabled ? 'Mikrofon açıldı' : 'Mikrofon kapatıldı', enabled ? 'success' : 'info');
-    return true;
-  }
-
-  function toggleMicrophone() {
-    setMicrophoneEnabled(!state.micEnabled, true);
-  }
-
-  function callPeerWithMic(targetPeerId) {
-    if (!state.peer || !state.localMicStream) return;
-    const existing = state.outgoingMicCalls.get(targetPeerId);
-    if (existing) existing.close();
-
-    const call = state.peer.call(targetPeerId, state.localMicStream, {
-      metadata: { kind: 'mic', name: state.myName }
-    });
-    if (call) state.outgoingMicCalls.set(targetPeerId, call);
-  }
-
-  function stopMicrophone(notify = false) {
-    if (state.localMicStream) {
-      state.localMicStream.getTracks().forEach((t) => t.stop());
-      state.localMicStream = null;
-    }
-    state.micEnabled = false;
-    state.pttActive = false;
-    el.pttBadge.classList.add('hidden');
-    for (const call of state.outgoingMicCalls.values()) call.close();
-    state.outgoingMicCalls.clear();
-    if (notify) updateControlButtons();
-  }
-
-  function attachRemoteMicAudio(peerId, stream) {
-    removeRemoteMicAudio(peerId);
-    const audio = document.createElement('audio');
-    audio.autoplay = true;
-    audio.playsInline = true;
-    audio.srcObject = stream;
-    el.remoteAudios.appendChild(audio);
-    state.incomingMicAudios.set(peerId, audio);
-    audio.play().catch(() => {});
-  }
-
-  function removeRemoteMicAudio(peerId) {
-    const existing = state.incomingMicAudios.get(peerId);
-    if (existing) {
-      existing.srcObject = null;
-      existing.remove();
-      state.incomingMicAudios.delete(peerId);
-    }
-  }
-
   function cleanupPeerMedia(peerId) {
     const sc = state.outgoingScreenCalls.get(peerId);
     if (sc) { sc.close(); state.outgoingScreenCalls.delete(peerId); }
-    const mc = state.outgoingMicCalls.get(peerId);
-    if (mc) { mc.close(); state.outgoingMicCalls.delete(peerId); }
-    removeRemoteMicAudio(peerId);
   }
 
   // ==================== STAGE VIDEO UI ====================
@@ -2433,10 +2212,6 @@
   }
 
   function updateControlButtons() {
-    const micIcon = state.micEnabled ? 'mic' : 'mic-off';
-    el.btnMic.classList.toggle('active-mic', state.micEnabled);
-    el.btnMic.innerHTML = `<i data-lucide="${micIcon}"></i><span>${state.micEnabled ? 'Mikrofon Açık' : 'Mikrofon'}</span>`;
-
     const sharing = Boolean(state.localScreenStream);
     el.btnShareScreen.disabled = !sharing && !canShareScreen();
     el.btnEmptyShare.disabled = !canShareScreen();
@@ -2476,6 +2251,7 @@
   }
 
   function sendChatMessage(text) {
+    tools.stopTyping();
     const clean = text.trim().slice(0, 500);
     if (!clean) return;
     const replyTo = state.replyingTo ? { ...state.replyingTo } : null;
@@ -2591,6 +2367,7 @@
     wrap.appendChild(meta);
     wrap.appendChild(bubble);
     el.chatMessages.appendChild(wrap);
+    tools.message(msg, wrap, meta, isSelf);
     el.chatMessages.scrollTop = el.chatMessages.scrollHeight;
     refreshIcons();
 
@@ -2617,6 +2394,7 @@
     el.peopleTabCount.textContent = String(count);
     el.participantsList.innerHTML = '';
 
+    tools.beginRows();
     const sorted = Array.from(state.participants.values()).sort((a, b) => {
       if (a.isHost !== b.isHost) return a.isHost ? -1 : 1;
       if (a.id === state.myPeerId) return -1;
@@ -2669,20 +2447,7 @@
       if (p.isSharing) {
         icons.innerHTML += `<i data-lucide="monitor" class="screen-on" title="Ekran paylaşıyor"></i>`;
       }
-      icons.innerHTML += p.micOn
-        ? `<i data-lucide="mic" class="mic-on" title="Mikrofon açık"></i>`
-        : `<i data-lucide="mic-off" title="Mikrofon kapalı"></i>`;
-
       if (state.isHost && p.id !== state.myPeerId) {
-        if (p.micOn) {
-          const muteBtn = document.createElement('button');
-          muteBtn.type = 'button';
-          muteBtn.className = 'mod-action-btn';
-          muteBtn.title = 'Mikrofonu sustur';
-          muteBtn.innerHTML = '<i data-lucide="volume-x"></i>';
-          muteBtn.addEventListener('click', () => hostMuteGuest(p.id));
-          icons.appendChild(muteBtn);
-        }
         const kickBtn = document.createElement('button');
         kickBtn.type = 'button';
         kickBtn.className = 'mod-action-btn kick';
@@ -2695,47 +2460,24 @@
       item.appendChild(left);
       item.appendChild(icons);
       el.participantsList.appendChild(item);
+      tools.row(p, item);
     }
 
     refreshIcons();
   }
 
-  // ==================== KEYBOARD SHORTCUTS & PUSH-TO-TALK ====================
   function setupKeyboardShortcuts() {
-    window.addEventListener('keydown', async (e) => {
-      if (el.roomView.classList.contains('hidden')) return;
-      if (isTypingInField(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
-
-      const key = e.key.toLowerCase();
-      if (key === 'm' && !e.repeat) {
-        e.preventDefault();
-        toggleMicrophone();
-      } else if (key === 'f' && !e.repeat) {
-        e.preventDefault();
-        toggleFullscreen();
-      } else if ((key === 'v' || e.code === 'Space') && !e.repeat) {
-        e.preventDefault();
-        if (!state.micEnabled && !state.pttActive) {
-          state.pttActive = true;
-          state.pttKey = e.code;
-          el.pttBadge.classList.remove('hidden');
-          await setMicrophoneEnabled(true, false);
-        }
-      }
-    });
-
-    window.addEventListener('keyup', (e) => {
-      if (state.pttActive && e.code === state.pttKey) {
-        state.pttActive = false;
-        state.pttKey = null;
-        el.pttBadge.classList.add('hidden');
-        setMicrophoneEnabled(false, false);
-      }
+    window.addEventListener('keydown', e => {
+      if (el.roomView.classList.contains('hidden') || isTypingInField(e.target) ||
+          e.ctrlKey || e.metaKey || e.altKey || e.repeat || e.key.toLowerCase() !== 'f') return;
+      e.preventDefault();
+      toggleFullscreen();
     });
   }
 
   // ==================== EVENT LISTENERS ====================
   function bindEvents() {
+    tools.bind();
     el.netStatsPill.addEventListener('click', () => {
       statsToast?.remove();
       statsToast = showToast(el.netStatsPill.title, 'info');
@@ -2792,7 +2534,6 @@
       else startScreenShare();
     });
     el.btnEmptyShare.addEventListener('click', startScreenShare);
-    el.btnMic.addEventListener('click', toggleMicrophone);
     el.btnDrawToggle.addEventListener('click', () => setDrawMode(!state.drawMode));
 
     // Floating Reactions

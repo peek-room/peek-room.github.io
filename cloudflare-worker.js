@@ -142,6 +142,7 @@ export class RoomGate {
       jti: crypto.randomUUID(), name: String(name || 'Misafir').slice(0, 24),
       metadata: JSON.stringify({ isHost }),
       video: { roomJoin: true, room: 'peekroom-' + room.id, canPublish: true,
+        canPublishSources: ['screen_share', 'screen_share_audio'],
         canSubscribe: true, canPublishData: true, roomAdmin: false }
     });
     return reply({ token, url: this.env.LIVEKIT_URL, identity, hostId: room.hostId,

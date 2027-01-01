@@ -15,6 +15,9 @@ test('Oda girişleri, izinler ve tekrar kullanılan kod', async () => {
   assert.equal(guest.isHost,false);
   const claims = data => JSON.parse(Buffer.from(data.token.split('.')[1],'base64url'));
   assert.equal(claims(guest).video.roomAdmin,false);
+  for (const member of [host, guest]) {
+    assert.deepEqual(claims(member).video.canPublishSources, ['screen_share','screen_share_audio']);
+  }
   assert.equal(claims(host).video.room,claims(guest).video.room);
   assert.equal((await call('resume',{session:guest.session,password:''})).status,200);
   assert.equal((await call('join',{password:'bad'})).status,403);
